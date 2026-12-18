@@ -34,6 +34,59 @@ test('X page downloads carry tab context and preserve requested native options',
  await handler({action:'download',tabId:7,pageUrl:tab.url,quality:'720',format:'mkv',cookies:'none'});
  assert.deepEqual(calls.at(-1),{type:'nativeStart',tabId:7,url:tab.url,title:'Test',quality:'720',format:'mkv',cookies:'none'});
 });
+test('YouTube and X watch pages use the selected page for every MCP mode',async()=>{
+ for(const url of ['https://www.youtube.com/watch?v=abc123','https://m.youtube.com/shorts/abc123',
+  'https://youtu.be/abc123','https://x.com/author/status/123','https://twitter.com/author/status/123/video/2']){
+  const {handler,tab,calls}=fixture();
+  tab.url=url;
+  const page=await handler({action:'list'});
+  const item=page.videos.find(v=>v.type==='page');
+  assert.equal(item.url,url);
+  const request={action:'download',tabId:page.tabId,pageUrl:page.page_url,mediaId:item.id};
+  for(const mode of ['video','audio','subtitles','audio_subtitles']){
+   const result=await handler({...request,mode});
+   assert.equal(result.transport,'native');
+   const call=calls.at(-1);
+   assert.deepEqual([call.type,call.url,call.tabId,call.mode??'video',call.cookies],
+    ['nativeStart',url,tab.id,mode,'none']);
+  }
+  tab.url='https://example.org/other';
+  await assert.rejects(handler({...request,mode:'audio_subtitles'}),/页面已切换/);
+  assert.equal(calls.filter(m=>m.type==='nativeStart').length,4);
+ }
+});
+test('X stream selections keep their exact asset and tab context for native extraction',async()=>{
+ const media=[
+  {id:'master',type:'hls',url:'https://video.twimg.com/amplify_video/456/pl/master.m3u8'},
+  {id:'full',type:'file',url:'https://video.twimg.com/ext_tw_video/789/pu/vid/1280x720/full.mp4'},
+ ];
+ const {handler,tab,calls}=fixture(media);
+ tab.url='https://x.com/author/status/123';
+ const page=await handler({action:'list'});
+ for(const item of media){
+  const request={action:'download',tabId:page.tabId,pageUrl:page.page_url,mediaId:item.id};
+  assert.equal((await handler(request)).transport,'browser');
+  assert.equal(calls.at(-1).mediaId,item.id);
+  for(const mode of ['audio','subtitles','audio_subtitles']){
+   await handler({...request,mode});
+   const call=calls.at(-1);
+   assert.deepEqual([call.type,call.tabId,call.mode,call.url,call.cookies],
+    ['nativeStart',tab.id,mode,item.url,'none']);
+  }
+ }
+});
+test('MCP preserves a missing caption warning and a rate limit error without claiming a subtitle file',async()=>{
+ const jobs=[
+  {id:'x',status:'complete',mode:'audio_subtitles',detail:'音频已保存。当前没有可用字幕',path:'/out/x.m4a',paths:['/out/x.m4a']},
+  {id:'youtube',status:'error',mode:'subtitles',error:'字幕请求被限流，请稍后重试'},
+ ];
+ const handler=createMcpHandler({chrome:{},rpc:async()=>({jobs})});
+ const {jobs:[audio,limited]}=await handler({action:'jobs'});
+ assert.deepEqual(audio.paths,[audio.path]);
+ assert.equal(audio.detail,jobs[0].detail);
+ assert.equal(limited.error,jobs[1].error);
+ assert.deepEqual(limited.paths,[]);
+});
 test('non-video modes use native on files, HLS and page items with explicit cookies only',async()=>{
  for(const type of ['file','hls','page','dash']){
   const {handler,tab,calls}=fixture(type==='page'?[]:[{id:'one',type,url:'https://example.com/media'}]);

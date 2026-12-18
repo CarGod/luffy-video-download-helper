@@ -31,6 +31,12 @@ No account, subscription, or remote activation. Media processing runs on your co
 
 Video downloads have no configured file-size cap. Browser HLS processes one job at a time, waiting for the current file to finish saving before starting the next. Practical capacity depends on available memory and the browser environment. The native helper handles up to two concurrent jobs. Login, regional restrictions, expiring signatures and anti-automation measures can affect availability; compatibility with every website is not guaranteed.
 
+## 0.5.1 changes
+
+YouTube and X (Twitter) page cards and X HLS and MP4 cards support all four modes below. MCP uses the same choices. For X streams without captions, the helper checks the post or attributed source for captions matching the exact media ID. If none are available, combined mode keeps the audio and reports the missing captions.
+
+YouTube requests a single manual or original automatic track, skipping machine translations and chat replay. The helper checks cue times and text before saving. Follow login or rate limit messages and avoid repeated submissions. Browser login access remains opt-in.
+
 ## 0.5.0 changes
 
 Bilibili BV and av video pages now show a single current-video card, including the selected part. After changing parts, select the new card or call `list_videos` again. The helper uses yt-dlp to resolve the page, prefers matching HTTPS CDN mirrors supplied by the site and checks both tracks before saving. Blob URLs and individual DASH segments are excluded.
@@ -153,7 +159,7 @@ Save failures return `error`, `source_path` and possibly `attempted_path`, retai
 
 `get_jobs` returns all outputs in `paths`. The first file remains available as `path` and `filename`. Check `detail` if combined mode produced only one file. Files are moved individually. On partial failure inspect `paths` and `source_paths` before retrying.
 
-To upgrade to 0.5.0, let running jobs finish, rerun `Install-Luffy-Helper.command`, reload the updated extension and the video page, then reconnect the MCP client. Restart the browser if the previous native host is still active.
+To upgrade to 0.5.1, let running jobs finish, rerun `Install-Luffy-Helper.command`, reload the updated extension and the video page, then reconnect the MCP client. Restart the browser if the previous native host is still active.
 
 ## Privacy and permissions
 

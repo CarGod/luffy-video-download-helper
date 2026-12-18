@@ -4,7 +4,7 @@ import { retryConnection } from './loading.js';
 import { createMcpHandler } from './mcp.js';
 import { classify, httpURL, filename, fileExtension, terminal } from './media.js';
 import { groupedMedia } from './media-groups.js';
-import { capturePageVideo, matchingXMedia, resolvePageDownload } from './page-media.js';
+import { capturePageVideo, matchingXMedia, resolveNativeSource } from './page-media.js';
 const requestHeaders = new Map();
 let nativePort;
 let mcpEnabled=false;
@@ -240,10 +240,10 @@ async function handle(m,sender) {
       // Older hosts ignore unknown fields and would download a full video.
       if(mode!=='video' && !(await nativeRequest('status')).modes?.includes(mode))
         throw Error('音频和字幕需要新版助手，请重新运行 Install-Luffy-Helper.command 后重载扩展');
-      const url=await resolvePageDownload({...m,url:httpURL(m.url)},{getTab:id=>chrome.tabs.get(id),getPageMedia:pageMedia});
-      const job={id:crypto.randomUUID(),mode,title:m.title||new URL(url).hostname,type:'native',status:'queued',progress:0,bytes:0,createdAt:Date.now()};
+      const source=await resolveNativeSource({...m,url:httpURL(m.url)},{getTab:id=>chrome.tabs.get(id),getPageMedia:pageMedia});
+      const job={id:crypto.randomUUID(),mode,title:m.title||new URL(source.url).hostname,type:'native',status:'queued',progress:0,bytes:0,createdAt:Date.now()};
       await mutate(()=>{if(state.jobs.filter(j=>j.type==='native'&&!terminal(j.status)).length>=2)throw new Error('本机助手最多同时下载两个任务');state.jobs.unshift(job);state.jobs=state.jobs.filter((j,i)=>i<50||!terminal(j.status));});
-      try{await nativeRequest('start',{jobId:job.id,url,mode,quality:m.quality,cookies:m.cookies,format:m.format});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
+      try{await nativeRequest('start',{jobId:job.id,...source,mode,quality:m.quality,cookies:m.cookies,format:m.format});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
     }
     case 'start':return startDownload(m);
     case 'cancel':return cancel(m.id);

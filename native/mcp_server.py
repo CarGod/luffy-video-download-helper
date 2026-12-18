@@ -35,7 +35,10 @@ def download_video(connection: str, tab_id: int, page_url: str, media_id: str | 
 
     mode: video (default, full video), audio (M4A), subtitles (captions only), or audio_subtitles
     (separate files, audio retained if captions unavailable). Non-video modes require the native helper.
-    Prefer a page item for site captions. Only request browser cookies with explicit user permission.
+    Prefer a page item for YouTube or X captions. X stream captions must match the same asset.
+    One original manual or automatic track is selected, preferring Chinese, English, then others.
+    Check detail and paths for partial results. Do not retry a rate-limited request immediately.
+    Only request browser cookies with explicit user permission.
     quality/format apply to native video; variant_index/audio_index select browser HLS video tracks.
     Optional output_directory is absolute (~/ accepted), created if missing. Omit/null for defaults.
     Keep MCP running to move all files there, with numbered names on conflict.

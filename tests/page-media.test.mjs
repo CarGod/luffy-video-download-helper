@@ -116,3 +116,25 @@ test('DOM capture only follows attribution inside the selected player',()=>{
   ]})};
   assert.equal(capture(post,[article('123',[video])]).sourcePost,sourcePost);
 });
+
+test('X CC lookup preserves the selected stream and uses only X post metadata',async()=>{
+  const {resolveNativeSource}=await import('../src/page-media.js');
+  const sourcePost='https://x.com/original/status/999/video/1';
+  for(const mode of ['subtitles','audio_subtitles']){
+    for(const original of [sourcePost, 'https://example.com/external']){
+      const f=fixture({...master,poster,sourcePost:original});
+      assert.deepEqual(await resolveNativeSource({url:post,tabId:7,mode},f.deps),
+        {url:master.url,xPost:original===sourcePost?sourcePost:post});
+    }
+    for(const url of [master.url,full.url]){
+      const f=fixture(null);
+      assert.deepEqual(await resolveNativeSource({url,tabId:7,mode},f.deps),{url,xPost:post});
+      f.tab.url='https://example.com/';
+      assert.deepEqual(await resolveNativeSource({url,tabId:7,mode},f.deps),{url});
+    }
+  }
+  for(const mode of ['video','audio']){
+    const f=fixture({...master,poster,sourcePost});
+    assert.deepEqual(await resolveNativeSource({url:post,tabId:7,mode},f.deps),{url:master.url});
+  }
+});

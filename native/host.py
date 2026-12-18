@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Luffy native messaging host. No listening network port, no shell command input."""
-import json, os, re, signal, struct, subprocess, sys, threading, uuid, shutil, tempfile
+import html, json, os, re, signal, struct, subprocess, sys, threading, uuid, shutil, tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -34,7 +34,14 @@ def preferred_subtitles(manual, automatic):
             if not formats or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', lang):
                 continue
             code = lang.lower().replace('_', '-').removeprefix('ai-')
-            if code in ('danmaku', 'live-chat', 'comments'):
+            if code.startswith(('danmaku', 'live-chat', 'comments', 'chat-replay')):
+                continue
+            # A YouTube auto-translation (tlang) is not the source ASR
+            # track. Request only one original caption, avoiding translation
+            # endpoints and the corresponding extra requests.
+            formats = [f for f in formats if f.get('ext') != 'json' and
+                       not re.search(r'[?&]tlang=', f.get('url') or '')]
+            if not formats:
                 continue
             language = code.split('-')[0]
             rank = 0 if language in ('zh', 'cmn', 'yue') else 1 if language == 'en' else 2
@@ -60,12 +67,79 @@ def prefer_bilibili_cdn(play_info):
                     break
 
 
+def x_post_url(value):
+    if not isinstance(value, str):
+        return None
+    u = urlparse(value)
+    if (u.scheme == 'https' and u.netloc in ('x.com', 'www.x.com', 'twitter.com', 'www.twitter.com')
+            and re.fullmatch(r'/[\w]+/status/\d+(?:/video/\d+)?/?', u.path, re.ASCII)):
+        return 'https://' + u.netloc + u.path
+
+
+def x_asset(url):
+    u = urlparse(url)
+    if u.scheme == 'https' and u.netloc == 'video.twimg.com':
+        match = re.match(r'^/((?:ext_tw_video|amplify_video|tweet_video)/[0-9]+)/', u.path)
+        return match[1] if match else None
+
+
+def x_variant_subtitles(variant):
+    """Explicit caption variants must never be treated as MP4 renditions."""
+    url = variant.get('url') or ''
+    parsed = urlparse(url)
+    mime = (variant.get('content_type') or '').partition(';')[0].lower()
+    ext = {'text/vtt': 'vtt', 'application/x-subrip': 'srt'}.get(mime)
+    ext = ext or parsed.path.rsplit('.', 1)[-1].lower()
+    if ext not in ('vtt', 'srt'):
+        return None
+    if parsed.scheme != 'https' or parsed.netloc not in ('video.twimg.com', 'pbs.twimg.com'):
+        return {}
+    language = variant.get('language') or variant.get('lang') or 'und'
+    return {language: [{'url': url, 'ext': ext}]}
+
+
+def x_post_captions(post, asset):
+    # Inspect only the actual video entries. Never follow an unrelated URL
+    # from the tweet text or attach a different clip's subtitles.
+    for entry in post.get('entries') or [post]:
+        for fmt in entry.get('formats') or []:
+            if asset and any(x_asset(fmt.get(key) or '') == asset for key in ('url', 'manifest_url')):
+                return entry.get('subtitles') or {}
+    return {}
+
+
 def media_worker(argv):
     # Keep extraction, cookies, subtitle selection and downloading in one
     # cancellable child. A second metadata fetch can expire signed media URLs.
     from yt_dlp import YoutubeDL, parse_options
+    from yt_dlp.utils import DownloadError, ExtractorError
+
+    post = None
+    if argv[:1] == ['--x-post']:
+        post = x_post_url(argv[1])
+        argv = argv[2:]
 
     class MediaDownloader(YoutubeDL):
+        def report_warning(self, message, *args, **kwargs):
+            # --ignore-errors downgrades failed caption requests to warnings.
+            # Forward only a fixed signal, never headers or the signed URL.
+            if self.params.get('writesubtitles'):
+                signal = site_restriction(message)
+                if signal:
+                    print('LUFFY_CAPTIONS:' + signal, flush=True)
+            return super().report_warning(message, *args, **kwargs)
+
+        def process_video_result(self, info_dict, download=True):
+            # Native HLS extraction normally finds EXT-X-MEDIA subtitles.
+            # A captured MP4 or master can also have separate post-level CC.
+            if post and asset and not preferred_subtitles(info_dict.get('subtitles'), info_dict.get('automatic_captions')):
+                try:
+                    metadata = self.get_info_extractor('Twitter').extract(post)
+                    info_dict['subtitles'] = x_post_captions(metadata, asset)
+                except (ExtractorError, DownloadError) as exc:
+                    print('LUFFY_CAPTIONS:' + (site_restriction(str(exc)) or 'lookup_failed'), flush=True)
+            return super().process_video_result(info_dict, download)
+
         def process_subtitles(self, video_id, normal_subtitles, automatic_captions):
             if not self.params.get('writesubtitles'):
                 return super().process_subtitles(video_id, normal_subtitles, automatic_captions)
@@ -75,7 +149,19 @@ def media_worker(argv):
             return super().process_subtitles(video_id, selected, {})
 
     options = parse_options(argv)
+    asset = x_asset(options.urls[0]) if post and len(options.urls) == 1 else None
     with MediaDownloader(options.ydl_opts) as downloader:
+        if asset or any(x_post_url(url) for url in options.urls):
+            from yt_dlp.extractor.twitter import TwitterIE as TwitterExtractor
+
+            class TwitterIE(TwitterExtractor):
+                def _extract_variant_formats(self, variant, video_id):
+                    tracks = x_variant_subtitles(variant)
+                    if tracks is not None:
+                        return [], tracks
+                    return super()._extract_variant_formats(variant, video_id)
+
+            downloader.add_info_extractor(TwitterIE())
         if any(bilibili_page(url) for url in options.urls):
             from yt_dlp.extractor.bilibili import BiliBiliIE as BiliExtractor
 
@@ -87,7 +173,14 @@ def media_worker(argv):
                     return super().extract_formats(play_info)
 
             downloader.add_info_extractor(BiliBiliIE())
-        return downloader.download(options.urls)
+        try:
+            return downloader.download(options.urls)
+        except DownloadError as exc:
+            # With --skip-download yt-dlp can raise before report_warning.
+            restriction = site_restriction(str(exc))
+            if restriction:
+                print('LUFFY_CAPTIONS:' + restriction, flush=True)
+            return 1
 
 
 def send(message):
@@ -132,6 +225,10 @@ def args_for(message, output=OUTPUT):
     limit = '' if quality == 'best' else '[height<=%s]' % quality
     captions = mode in ('subtitles', 'audio_subtitles')
     worker = [str(ROOT / 'host.py'), '--media'] if captions or bilibili_page(url) else ['-m', 'yt_dlp']
+    if captions and x_asset(url):
+        post = x_post_url(message.get('xPost'))
+        if post:
+            worker.extend(['--x-post', post])
     args = [sys.executable, *worker, '--ignore-config', '--no-playlist', '--no-colors', '--newline',
             '--no-warnings', '--socket-timeout', '30', '--retries', '3', '--fragment-retries', '3',
             '--js-runtimes', 'node:' + (shutil.which('node') or '/usr/local/bin/node'),
@@ -149,6 +246,8 @@ def args_for(message, output=OUTPUT):
         args.extend(['--format', 'ba/b', '--extract-audio', '--audio-format', 'm4a', '--audio-quality', '192K'])
     if captions:
         args.extend(['--write-subs', '--write-auto-subs', '--sub-format', 'srt/vtt/best', '--convert-subs', 'srt'])
+        if urlparse(url).hostname in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'):
+            args.extend(['--extractor-args', 'youtube:skip=translated_subs', '--sleep-subtitles', '2'])
     if mode == 'audio_subtitles':
         # A failed caption request must not abort the audio download.
         args.append('--ignore-errors')
@@ -257,16 +356,30 @@ def preview_metadata(message):
     return {'qualities':sorted({int(f['height']) for f in formats if isinstance(f.get('height'),(int,float)) and 1 <= f['height'] <= 16384},reverse=True),'title':data.get('title','视频预览')[:300],'duration':data.get('duration'),'poster':data.get('thumbnail'),'url':(selected.get('manifest_url') if selected.get('acodec')=='none' and 'm3u8' in selected.get('protocol','') else selected.get('url')) if selected else None,'type':'hls' if selected and 'm3u8' in selected.get('protocol','') else 'file','headers':headers,'page':url}
 
 
+RESTRICTIONS = {
+    'limited': '网站暂时限制了请求，请稍后重试',
+    'login': '网站要求登录或验证，请确认访问权限后选择已登录的浏览器重试',
+}
+
+
+def site_restriction(raw):
+    text = raw.lower()
+    if any(s in text for s in ('rate limit', 'too many requests', 'http error 429', 'http error 412')):
+        return 'limited'
+    if any(s in text for s in ('login required', 'sign in', 'log in', 'http error 403', 'confirm you')):
+        return 'login'
+    return None
+
+
 def download_error(raw, fallback):
-    # Never send raw extractor errors (signed URLs, HTTP headers and local
-    # browser details) through the extension or MCP.
+    # Login challenges often include generic instructions mentioning cookies.
+    # Do not report a cookie read failure for an anonymous request.
+    restriction = site_restriction(raw)
+    if restriction:
+        return RESTRICTIONS[restriction]
     text = raw.lower()
     if 'cookie' in text or 'keychain' in text:
         return '无法读取浏览器登录信息，请确认浏览器选择或改用未登录模式'
-    if 'login' in text or 'sign in' in text or '403' in text:
-        return '网站拒绝访问，请确认视频权限，或选择已登录的浏览器重试'
-    if 'rate limit' in text or '429' in text or '412' in text:
-        return '网站暂时限制了请求，请稍后重试'
     if 'format is not available' in text:
         return '所选画质或音轨不可用，请换用最佳画质或确认视频权限'
     if 'ffmpeg' in text or 'ffprobe' in text:
@@ -293,15 +406,35 @@ def check_tracks(path, audio_only):
         raise ValueError('下载的音轨不完整，请重新下载')
 
 
+CUE_TIMING = re.compile(
+    r'^(?:(\d+):)?([0-5]\d):([0-5]\d)[.,](\d{3})\s+-->\s+'
+    r'(?:(\d+):)?([0-5]\d):([0-5]\d)[.,](\d{3})(?:\s+.*)?$')
+
+
+def has_caption_text(path):
+    # Require a positive interval followed by visible text in the same cue.
+    # WEBVTT headers, empty timestamps and HTML error pages are not captions.
+    active = False
+    with path.open(encoding='utf-8-sig', errors='replace') as stream:
+        for line in stream:
+            line = line.strip()
+            timing = CUE_TIMING.fullmatch(line)
+            if timing:
+                parts = tuple(map(int, timing.groups('0')))
+                active = parts[:4] < parts[4:]
+            elif not line:
+                active = False
+            elif active and html.unescape(re.sub(r'<[^>]*>', '', line)).strip(' \t\xa0\u200b\ufeff'):
+                return True
+    return False
+
+
 def caption_file(work):
-    # --skip-download does not guarantee an after_move event. The private
-    # job directory only contains this job's files; exclude partial downloads.
+    # --skip-download may omit after_move. Only inspect this job's finished files.
     for extension in ('srt', 'vtt'):
         for path in work.glob('*.' + extension):
-            if not path.is_symlink() and path.is_file():
-                with path.open('rb') as stream:
-                    if b'-->' in stream.read(65536):
-                        return path
+            if not path.is_symlink() and path.is_file() and has_caption_text(path):
+                return path
     return None
 
 
@@ -310,6 +443,7 @@ def download(message, job):
     last_error = ''
     saved = []
     captions_available = False
+    restriction = None
     work=None
     try:
         fmt=output_format(message)
@@ -342,8 +476,12 @@ def download(message, job):
                 title = json.loads(line.split(':', 1)[1])
                 if isinstance(title, str):
                     send({'event':'job','id':ident,'patch':{'title':title[:300]}})
-            elif line.startswith('LUFFY_CAPTIONS:available'):
-                captions_available = True
+            elif line.startswith('LUFFY_CAPTIONS:'):
+                signal = line.split(':', 1)[1].strip()
+                if signal in ('available', 'lookup_failed'):
+                    captions_available = True
+                elif signal in RESTRICTIONS:
+                    restriction = signal
             elif line.startswith('LUFFY_FILE:'):
                 path = Path(json.loads(line.split(':', 1)[1])).resolve()
                 if path.parent == work.resolve() and path.is_file() and path.stat().st_size:
@@ -358,7 +496,7 @@ def download(message, job):
             raise RuntimeError('已取消')
         if code and not (mode == 'audio_subtitles' and saved):
             fallback = '字幕下载失败，请稍后重试' if mode == 'subtitles' else '下载失败，请确认视频可用、非直播且本机助手已更新'
-            raise ValueError(download_error(last_error, fallback))
+            raise ValueError(download_error(last_error, RESTRICTIONS.get(restriction, fallback)))
         outputs = []
         detail = '文件已保存'
         if mode != 'subtitles':
@@ -378,7 +516,10 @@ def download(message, job):
             if subtitle:
                 outputs.append((subtitle, subtitle.name))
             else:
-                reason = '字幕下载失败，请稍后重试' if captions_available else NO_SUBTITLES
+                reason = '未获得有效字幕，请稍后重试' if captions_available else NO_SUBTITLES
+                cause = restriction or site_restriction(last_error)
+                if cause:
+                    reason = '字幕未保存。' + RESTRICTIONS[cause]
                 if mode == 'subtitles':
                     raise ValueError(reason)
                 detail = '音频已保存。' + reason

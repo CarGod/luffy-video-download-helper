@@ -12,6 +12,33 @@ npm run build
 
 The JavaScript suite covers media classification, filenames, HLS parsing and AES, media grouping, MCP page matching and operation selection. Python checks cover native command construction, format conversion and the Unix socket bridge.
 
+## YouTube and X checks (0.5.1)
+
+Anonymous native jobs used the helper environment with yt-dlp 2026.08.19.
+The site checks below used the URLs in `scripts/native-integration.mjs`.
+No browser cookies were supplied. Test files were removed after probing
+and decoding with FFprobe and FFmpeg.
+
+| Public input | Mode | Observed result |
+| --- | --- | --- |
+| [X post](https://x.com/oshtru/status/1577855540407197696) | video, 480p cap | MP4, 894,700 bytes. H.264 30.029 s, AAC 30.036833 s |
+| Same post | audio | M4A, 487,382 bytes. AAC 30.036875 s |
+| Same post | subtitles | No available CC track returned. No output file |
+| Same post | audio_subtitles | M4A, 487,382 bytes. Missing captions reported |
+| Same asset's HLS master and MP4 rendition | audio_subtitles | M4A, 487,382 and 126,934 bytes respectively. Both 30.036875 s, no CC |
+| [YouTube watch page](https://www.youtube.com/watch?v=jNQXAC9IVRw) | all four modes | Sign-in verification required. No files produced |
+
+All five X media outputs decoded fully with `ffmpeg -xerror`. The anonymous
+YouTube limitation prevented verification of live YouTube output. Live X
+caption export remains unverified. No signed-in browser or installed extension
+was changed. JS tests used simulated popup and MCP interfaces for both sites.
+
+The offline Python suite includes split H.264/Opus and muxed H.264/AAC
+media, Chinese manual and English automatic tracks, X VTT and segmented
+HLS captions, post-to-stream asset matching, SRT conversion, empty cues,
+missing tracks, chat exclusion and simulated HTTP 429 responses. It exercises
+real yt-dlp and FFmpeg with controlled metadata and local media.
+
 ## Bilibili and download modes (0.5.0)
 
 Run Python tests with the helper's Python environment to include the MCP SDK

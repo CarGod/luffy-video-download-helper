@@ -97,3 +97,26 @@ export async function resolvePageDownload(message, {getTab, getPageMedia}) {
   // low quality, and generic yt-dlp extraction has no height for numeric caps.
   return (media?.type === 'hls' ? media.url : null) || source || message.url;
 }
+
+// Preserve the exact stream for audio, but keep a post as a secondary
+// source of CC metadata. Native code checks the media ID again before use.
+export async function resolveNativeSource(message, deps) {
+  const wantsCaptions = ['subtitles', 'audio_subtitles'].includes(message.mode);
+  if (!wantsCaptions) return {url:await resolvePageDownload(message, deps)};
+  let xPost;
+  if (isXPost(message.url)) {
+    xPost = message.url;
+  } else if (Number.isInteger(message.tabId) && new URL(message.url).hostname === 'video.twimg.com') {
+    const tab = await deps.getTab(message.tabId);
+    if (tab && !tab.incognito && isXPost(tab.url)) xPost = tab.url;
+  }
+  const url = await resolvePageDownload(message, {
+    ...deps,
+    getPageMedia: async (...args) => {
+      const info = await deps.getPageMedia(...args);
+      if (isXPost(info?.sourcePost)) xPost = info.sourcePost;
+      return info;
+    },
+  });
+  return xPost && new URL(url).hostname === 'video.twimg.com' ? {url, xPost} : {url};
+}
