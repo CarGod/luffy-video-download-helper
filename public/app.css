@@ -25,3 +25,14 @@ body:not(.manager){width:100%;height:100%;min-height:100%;overflow-y:auto;scroll
 .mcp-install,.mcp-config{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}.mcp-install h2,.mcp-config h2{font-size:12px;margin:0;font-weight:600;color:var(--text)}.mcp-install p,.mcp-help p{font-size:11px;line-height:1.7;color:var(--muted);margin:10px 0}.mcp-install>.primary{width:100%;font-size:12px}.mcp-config-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.mcp-panel textarea{display:block;width:100%;height:175px;resize:vertical;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text);padding:11px;font:10px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;white-space:pre-wrap}.mcp-panel textarea[hidden]{display:none}.mcp-panel textarea:focus-visible{outline:2px solid var(--lime);outline-offset:2px}.mcp-help{margin-top:14px;font-size:11px;color:var(--muted)}.mcp-help summary{cursor:pointer}
 
 .media-loading{width:100%;padding:13px 14px;margin-bottom:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}.media-loading-heading{font-size:12px;color:var(--text);margin-bottom:4px}.media-loading-hint{display:block;font-size:10px;color:var(--muted);margin-bottom:12px}.media-loading-track{height:3px;border-radius:3px;background:#30392a;overflow:hidden}.media-loading-track>span{display:block;height:100%;width:38%;border-radius:3px;background:linear-gradient(90deg,#729647,var(--lime));animation:media-progress 1.5s ease-in-out infinite}.cover-loading{position:absolute;left:12px;right:12px;bottom:12px;width:auto;margin:0;background:#111411ed;pointer-events:none}@keyframes media-progress{from{transform:translateX(-105%)}to{transform:translateX(365%)}}@media(prefers-reduced-motion:reduce){.media-loading-track>span{animation:none;transform:translateX(80%)}}
+
+/* One radio group per media card. Keep keyboard focus and arrow-key selection native. */
+.download-modes{display:grid;grid-template-columns:repeat(3,1fr) 1.55fr;gap:3px;padding:3px;margin:10px 0;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.download-modes label{position:relative;cursor:pointer}
+.download-modes input{position:absolute;opacity:0;width:1px;height:1px}
+.download-modes span{display:block;padding:7px 2px;font-size:12px;text-align:center;border-radius:5px;color:var(--muted)}
+.download-modes label:hover span{background:#2d3628}
+.download-modes input:checked+span{background:#354629;color:var(--lime);font-weight:600}
+.download-modes input:focus-visible+span{outline:2px solid var(--lime)}
+.card .quality,.card .download-options{margin:0 0 8px}
+.output-path{margin:5px 0;padding:8px 10px;border-radius:6px;background:var(--bg);color:var(--text);font-size:11px;line-height:1.6;overflow-wrap:anywhere;user-select:all}

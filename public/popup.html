@@ -10,7 +10,7 @@
 <section id="jobs-panel" aria-label="下载任务" hidden><div class="section-tools"><span>关闭弹窗，下载仍会继续</span><button id="clear" class="text-button">清理已结束任务</button></div><div id="job-list"></div></section>
 <section id="mcp-panel" class="mcp-panel" hidden aria-label="MCP 服务">
   <div class="mcp-heading"><div><strong>MCP 服务</strong><span id="mcp-status" class="mcp-status" role="status">检查中…</span></div><button id="mcp-toggle" class="secondary" role="switch" aria-checked="false" aria-label="MCP 服务" disabled>开启服务</button></div>
-  <p class="mcp-description">让本地 Agent 发现并下载浏览器当前页的视频。</p>
+  <p class="mcp-description">让本地 Agent 发现当前页的视频，并选择下载视频、音频或字幕。</p>
   <div class="mcp-actions"><button id="mcp-retry" class="text-button" hidden>重新连接</button></div>
   <p id="mcp-error" class="error-text" role="alert" hidden></p>
   <section class="mcp-install" aria-label="安装到 Agent">
@@ -27,7 +27,7 @@
   </section>
   <details class="mcp-help"><summary>助手未安装或连接失败？</summary><p>运行安装包中的 Install-Luffy-Helper.command，重启浏览器后再点击「重新连接」。关闭服务会停止新的 Agent 调用，已开始的下载继续运行。</p></details>
 </section>
-<details class="help"><summary>没有发现视频？</summary><p>先在网页里播放视频，再点击「重新扫描」。分段视频需要从网络请求中发现，必要时刷新原网页并重新播放。</p><p>支持 MP4 / WebM 等直链与 HLS 点播（含普通 AES-128 加密）。纯扩展不支持 DRM、直播和 DASH；DASH 与大文件可交给本机助手。视频下载不设文件大小上限；浏览器内合并受可用内存和处理能力影响。</p></details>
+<details class="help"><summary>没有发现视频？</summary><p>先在网页里播放视频，再点击「重新扫描」。分段视频需要从网络请求中发现，必要时刷新原网页并重新播放。</p><p>下载 B 站视频、提取音频或保存字幕需要本机助手。优先选择「当前视频」卡片，媒体直链可能不含字幕。需要登录时，展开下载设置或「本机助手」选择浏览器。</p><p>支持 MP4 / WebM 等直链与 HLS 点播（含普通 AES-128 加密）。纯扩展不支持 DRM、直播和 DASH；DASH 与大文件可交给本机助手。视频下载不设文件大小上限；浏览器内合并受可用内存和处理能力影响。</p></details>
 </main>
 <footer><span><span class="dot"></span> 本地处理 · 无账号 · 无会员</span><span id="app-version"></span></footer>
 <script type="module" src="ui.js"></script></body></html>

@@ -1,3 +1,6 @@
+import { isBilibiliVideo } from './list-model.js';
+import { httpURL } from './media.js';
+
 const xHosts = new Set(['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com']);
 
 export function isXPost(value) {
@@ -71,6 +74,12 @@ export function capturePageVideo(expected) {
 }
 
 export async function resolvePageDownload(message, {getTab, getPageMedia}) {
+  if (isBilibiliVideo(message.url)) {
+    const tab = Number.isInteger(message.tabId) && await getTab(message.tabId);
+    if (!tab?.url || tab.incognito || httpURL(tab.url) !== httpURL(message.url))
+      throw Error('页面已切换，请重新扫描视频后再下载');
+    return message.url;
+  }
   if (!isXPost(message.url)) return message.url;
   if (!Number.isInteger(message.tabId)) throw Error('请重新打开视频页面后再下载');
   const check = async () => {

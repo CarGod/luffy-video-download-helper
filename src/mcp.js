@@ -1,4 +1,5 @@
 import { videoList } from './list-model.js';
+import { downloadMode, MODE_LABELS } from './modes.js';
 
 // Explicit allowlist: MCP never gets the extension's internal engine operations.
 export function createMcpHandler({ chrome, rpc }) {
@@ -13,7 +14,7 @@ export function createMcpHandler({ chrome, rpc }) {
   return async function handleMcp(m) {
     if (m.action === 'connection') {
       const tabs = await chrome.tabs.query({ active: true });
-      return { browser: navigator.userAgent, activeTabs: tabs.filter(t => !t.incognito && /^https?:/.test(t.url || '')).map(t => ({ tabId:t.id, title:t.title, url:t.url, windowId:t.windowId })) };
+      return { browser: navigator.userAgent, modes:Object.keys(MODE_LABELS), activeTabs: tabs.filter(t => !t.incognito && /^https?:/.test(t.url || '')).map(t => ({ tabId:t.id, title:t.title, url:t.url, windowId:t.windowId })) };
     }
     if (m.action === 'jobs' || m.action === 'cancel') {
       const { jobs } = await rpc({type:'state'});
@@ -25,9 +26,9 @@ export function createMcpHandler({ chrome, rpc }) {
         return { jobId:job.id, status:(await rpc({type:'state'})).jobs.find(j=>j.id===job.id)?.status };
       }
       // Do not expose private request headers, blob URLs or temporary rule IDs.
-      return { jobs:await Promise.all((job ? [job] : jobs).map(async ({id,title,status,progress,bytes,error,path,filename,type,downloadId}) => {
+      return { jobs:await Promise.all((job ? [job] : jobs).map(async ({id,title,status,progress,bytes,error,path,paths,filename,type,downloadId,mode,detail}) => {
         if (downloadId != null) {const [saved] = await chrome.downloads.search({id:downloadId});path ||= saved?.filename;}
-        return {id,title,status,progress,bytes,error,path,filename,type};
+        return {id,title,status,progress,bytes,error,path,paths:paths ?? (status === 'complete' && path ? [path] : []),filename,type,mode:mode ?? 'video',detail};
       })) };
     }
     if (!['list','inspect','download'].includes(m.action)) throw Error('未知 MCP 操作');
@@ -44,11 +45,12 @@ export function createMcpHandler({ chrome, rpc }) {
       if (selected.type !== 'hls') throw Error('仅 HLS 视频需要检查清晰度和音轨');
       return rpc({type:'inspect',mediaId:selected.id});
     }
+    const mode = downloadMode(m.mode);
     for (const key of ['variantIndex','audioIndex']) if (m[key] != null && (!Number.isInteger(m[key]) || m[key] < 0)) throw Error('无效的清晰度或音轨索引');
     // Re-check after asynchronous reads, just before starting a side effect.
     if ((await page(tab.id)).url !== m.pageUrl) throw Error('页面已切换，请重新调用 list_videos');
-    const native = ['page','dash'].includes(selected.type);
-    const id = await rpc(native ? {type:'nativeStart',tabId:tab.id,url:selected.url,title:selected.title,quality:m.quality||'best',format:m.format||'mp4',cookies:m.cookies||'none'}
+    const native = mode !== 'video' || ['page','dash'].includes(selected.type);
+    const id = await rpc(native ? {type:'nativeStart',tabId:tab.id,url:selected.url,title:selected.title,quality:m.quality||'best',format:m.format||'mp4',cookies:m.cookies||'none',...(mode === 'video' ? {} : {mode})}
       : {type:'start',mediaId:selected.id,variantIndex:m.variantIndex??undefined,audioIndex:m.audioIndex??undefined});
     return {jobId:id, transport:native?'native':'browser', note:'已提交下载，请用 get_jobs 查询完成状态'};
   };

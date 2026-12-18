@@ -68,6 +68,17 @@ class OutputDirectories:
         self.start()
         self.wake.set()
 
+    def _saved(self, record, path, destination, size):
+        # Persist each completed file before removing its staging copy. A restart
+        # between files can continue from the first uncommitted source.
+        record['paths'].append(str(destination))
+        record['bytes'] = record.get('bytes', 0) + size
+        if len(record['paths']) == len(record['source_paths']):
+            record.update(status='complete', path=record['paths'][0])
+        else:
+            record.update(status='pending', path=None)
+        self._write(path, record)
+
     def _move(self, record, path, source):
         source = Path(source)
         if not source.is_absolute():
@@ -81,8 +92,7 @@ class OutputDirectories:
                 raise ValueError('下载结果不是非空普通文件')
             directory = prepare_directory(record['output_directory'])
             if source.parent.resolve() == directory:
-                record.update(status='complete', path=str(source), bytes=original.st_size)
-                self._write(path, record)
+                self._saved(record, path, source, original.st_size)
                 return
             temporary = None
             try:
@@ -108,8 +118,7 @@ class OutputDirectories:
                         candidate = directory / f'{source.stem} ({index}){source.suffix}'
                         index += 1
                 # The complete file is visible atomically, with no overwrite.
-                record.update(status='complete', path=str(candidate), bytes=original.st_size)
-                self._write(path, record)
+                self._saved(record, path, candidate, original.st_size)
                 # Persist success first. If cleanup fails, the final path is still
                 # valid and the duplicate is explicitly reported.
                 try:
@@ -119,7 +128,8 @@ class OutputDirectories:
                         raise ValueError('源文件已变化，未删除')
                     source.unlink()
                 except (OSError, ValueError) as e:
-                    record['warning'] = f'目标文件已保存；暂存源文件保留在 {source}: {e}'
+                    warning = f'目标文件已保存；暂存源文件保留在 {source}: {e}'
+                    record['warning'] = '\n'.join(filter(None, [record.get('warning'), warning]))
                     self._write(path, record)
             finally:
                 if temporary:
@@ -137,7 +147,7 @@ class OutputDirectories:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return {**job, 'status': 'saving', 'path': None, 'progress': 99}
+                return {**job, 'status': 'saving', 'path': None, 'paths': [], 'progress': 99}
             try:
                 record = json.loads(path.read_text())
                 if (record['connection'] != connection or record['job_id'] != job['id']
@@ -145,7 +155,8 @@ class OutputDirectories:
                         or not isinstance(record['output_directory'], str)):
                     raise ValueError('invalid destination record')
             except (OSError, ValueError, KeyError, TypeError) as e:
-                return {**job, 'status': 'error', 'path': None, 'source_path': job.get('path'),
+                return {**job, 'status': 'error', 'path': None, 'paths': [],
+                        'source_path': job.get('path'), 'source_paths': job.get('paths'),
                         'error': f'目录保存记录无法读取；请核对源文件，勿重复下载: {e}'}
             if record['status'] == 'publishing':
                 record.update(status='error', error=(
@@ -159,16 +170,27 @@ class OutputDirectories:
                     source = job.get('path')
                     if not source:
                         raise ValueError('下载已结束，但浏览器未提供实际文件路径')
-                    record['source_path'] = source
-                    self._move(record, path, source)
+                    sources = job.get('paths') or [source]
+                    if (not isinstance(sources, list) or sources[0] != source
+                            or not all(isinstance(s, str) and Path(s).is_absolute() for s in sources)
+                            or len(set(sources)) != len(sources)
+                            or sources != record.get('source_paths', sources)):
+                        raise ValueError('下载结果的文件路径列表无效或已变化')
+                    record['source_paths'] = sources
+                    saved = record.setdefault('paths', [])
+                    for item in sources[len(saved):]:
+                        record['source_path'] = item
+                        self._move(record, path, item)
                 except Exception as e:
                     record.update(status='error', error=f'保存到指定目录失败；请核对源文件与目标路径，勿重复下载: {e}')
                     self._write(path, record)
             result = {**job, 'output_directory': record['output_directory']}
             if record['status'] == 'complete':
-                result.update(status='complete', progress=100, path=record['path'], bytes=record['bytes'])
+                result.update(status='complete', progress=100, path=record['path'], bytes=record['bytes'],
+                              paths=record.get('paths', [record['path']]), filename=Path(record['path']).name)
             elif record['status'] == 'error':
-                result.update(status='error', error=record['error'], path=None,
+                result.update(status='error', error=record['error'], path=None, paths=record.get('paths', []),
+                              source_paths=record.get('source_paths', []),
                               source_path=record.get('source_path'), attempted_path=record.get('path'))
             if record.get('warning'):
                 result['warning'] = record['warning']

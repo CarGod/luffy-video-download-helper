@@ -1,11 +1,12 @@
 """Local Agent entrypoint: official MCP SDK, stdio transport."""
-from typing import Literal
+from typing import Literal, get_args
 from mcp.server.fastmcp import FastMCP
 from bridge import runtime_dir, request
 from output_directory import OutputDirectories, prepare_directory
 
 mcp = FastMCP('Luffy Video Downloader')
 outputs = OutputDirectories(runtime_dir() / 'output-directories', request)
+DownloadMode = Literal['video', 'audio', 'subtitles', 'audio_subtitles']
 
 @mcp.tool()
 def list_connections() -> dict:
@@ -29,12 +30,26 @@ def download_video(connection: str, tab_id: int, page_url: str, media_id: str | 
                    format: Literal['mp4','mkv','original'] = 'mp4',
                    cookies: Literal['none','chrome','edge','firefox'] = 'none',
                    variant_index: int | None = None, audio_index: int | None = None,
-                   output_directory: str | None = None) -> dict:
-    """Download a listed video. Requires unchanged page_url from list_videos. Omit media_id only when exactly one video exists. Returns job ID, not completion. Optional output_directory is an absolute local directory (~/ accepted), created if missing. Omitted/null preserves existing default locations. The local MCP process moves the completed download from its normal staging location, with numbered names on conflict; get_jobs confirms the actual final path or error. Keep this MCP process running until complete. Cookies require explicit user request. Browser direct files retain original format; quality/format apply to native downloads. Never retry a timed-out download without checking jobs."""
+                   output_directory: str | None = None, mode: DownloadMode = 'video') -> dict:
+    """Download a listed item using the unchanged page_url from list_videos. Omit media_id only for a single item.
+
+    mode: video (default, full video), audio (M4A), subtitles (captions only), or audio_subtitles
+    (separate files, audio retained if captions unavailable). Non-video modes require the native helper.
+    Prefer a page item for site captions. Only request browser cookies with explicit user permission.
+    quality/format apply to native video; variant_index/audio_index select browser HLS video tracks.
+    Optional output_directory is absolute (~/ accepted), created if missing. Omit/null for defaults.
+    Keep MCP running to move all files there, with numbered names on conflict.
+    Returns a job ID. Check get_jobs for paths, detail and errors before retrying, even after a timeout.
+    """
+    if mode not in get_args(DownloadMode):
+        raise ValueError('无效的下载模式')
+    # An older extension would ignore an unknown mode and download the full video.
+    if mode != 'video' and mode not in request(connection, {'action': 'connection'}).get('modes', []):
+        raise ValueError('浏览器扩展暂不支持此下载模式，请更新并重新加载扩展')
     directory = prepare_directory(output_directory) if output_directory is not None else None
     result = request(connection, {'action':'download', 'tabId':tab_id, 'pageUrl':page_url,
         'mediaId':media_id, 'quality':quality, 'format':format, 'cookies':cookies,
-        'variantIndex':variant_index, 'audioIndex':audio_index})
+        'variantIndex':variant_index, 'audioIndex':audio_index, **({'mode': mode} if mode != 'video' else {})})
     if directory is not None:
         try:
             outputs.register(connection, result['jobId'], directory)
@@ -44,7 +59,7 @@ def download_video(connection: str, tab_id: int, page_url: str, media_id: str | 
             return {**result, 'output_directory': str(directory), 'output_directory_error':
                     f'下载已提交，但指定目录处理未确认；请用 get_jobs 核对实际保存位置，勿重复下载: {e}'}
         result = {**result, 'output_directory': str(directory),
-                  'note': '已提交下载；完成后由本地 MCP 移至指定目录，请用 get_jobs 核对最终 path'}
+                  'note': '已提交下载；完成后由本地 MCP 移至指定目录，请用 get_jobs 核对最终 path 和 paths'}
     return result
 
 @mcp.tool()
@@ -54,7 +69,9 @@ def inspect_video(connection: str, tab_id: int, page_url: str, media_id: str) ->
 
 @mcp.tool()
 def get_jobs(connection: str, job_id: str | None = None) -> dict:
-    """Read download progress/results. Complete means saved; errors include failure reason."""
+    """Read download progress/results. path is the primary file, paths lists all saved files.
+    Check detail for missing captions on audio_subtitles jobs, and error for failures.
+    """
     return outputs.jobs(connection, job_id)
 
 @mcp.tool()

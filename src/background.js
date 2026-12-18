@@ -1,3 +1,5 @@
+import { videoList, pageVideo } from './list-model.js';
+import { downloadMode } from './modes.js';
 import { retryConnection } from './loading.js';
 import { createMcpHandler } from './mcp.js';
 import { classify, httpURL, filename, fileExtension, terminal } from './media.js';
@@ -39,7 +41,9 @@ function mutate(fn) {
 }
 const persistPatch = (id,patch)=>mutate(()=>{const j=state.jobs.find(j=>j.id===id);if(j && !terminal(j.status))Object.assign(j,patch);});
 async function badge(tabId) {
-  const n=groupedMedia(state.media[tabId]||[]).length;
+  const tab=await chrome.tabs.get(tabId).catch(()=>null);
+  if(!tab || tab.incognito)return;
+  const n=videoList(groupedMedia(state.media[tabId]||[]),tab).length;
   await chrome.action.setBadgeText({tabId,text:n?String(n):''}).catch(()=>{});
   await chrome.action.setBadgeBackgroundColor({tabId,color:'#b9ed65'}).catch(()=>{});
 }
@@ -77,6 +81,7 @@ for(const event of [chrome.webRequest.onCompleted,chrome.webRequest.onErrorOccur
 chrome.tabs.onRemoved.addListener(tabId=>{mutate(()=>delete state.media[tabId]);for(const [key,x] of requestHeaders)if(x.tabId===tabId)requestHeaders.delete(key);});
 chrome.tabs.onUpdated.addListener((tabId,change)=>{
   if(change.status==='loading')mutate(()=>delete state.media[tabId]).then(()=>badge(tabId));
+  else if(change.url || change.status==='complete')void badge(tabId);
 });
 
 let creating;
@@ -132,7 +137,8 @@ async function reconcile(downloadId) {
   const job=state.jobs.find(j=>j.downloadId===downloadId);
   if(!job)return;
   if(d.state==='complete'||d.state==='interrupted'){
-    await persistPatch(job.id,{status:d.state==='complete'?'complete':d.error==='USER_CANCELED'?'cancelled':'error',error:d.error||'',progress:d.state==='complete'?100:job.progress,bytes:d.bytesReceived});
+    await persistPatch(job.id,{status:d.state==='complete'?'complete':d.error==='USER_CANCELED'?'cancelled':'error',error:d.error||'',progress:d.state==='complete'?100:job.progress,bytes:d.bytesReceived,
+      ...(d.state==='complete' && d.filename ? {path:d.filename,filename:d.filename.split(/[\\/]/).pop()} : {})});
     if(job.ruleId)await removeRule(job.ruleId);
     if(job.blob)await engine('release',{id:job.id}).catch(()=>{});
   }
@@ -230,9 +236,14 @@ async function handle(m,sender) {
       try{await nativeRequest('convert',{jobId:job.id,path:source.path});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
     }
     case 'nativeStart':{
-      const url=await resolvePageDownload({...m,url:httpURL(m.url)},{getTab:id=>chrome.tabs.get(id),getPageMedia:pageMedia});const job={id:crypto.randomUUID(),title:m.title||new URL(url).hostname,type:'native',status:'queued',progress:0,bytes:0,createdAt:Date.now()};
+      const mode=downloadMode(m.mode);
+      // Older hosts ignore unknown fields and would download a full video.
+      if(mode!=='video' && !(await nativeRequest('status')).modes?.includes(mode))
+        throw Error('音频和字幕需要新版助手，请重新运行 Install-Luffy-Helper.command 后重载扩展');
+      const url=await resolvePageDownload({...m,url:httpURL(m.url)},{getTab:id=>chrome.tabs.get(id),getPageMedia:pageMedia});
+      const job={id:crypto.randomUUID(),mode,title:m.title||new URL(url).hostname,type:'native',status:'queued',progress:0,bytes:0,createdAt:Date.now()};
       await mutate(()=>{if(state.jobs.filter(j=>j.type==='native'&&!terminal(j.status)).length>=2)throw new Error('本机助手最多同时下载两个任务');state.jobs.unshift(job);state.jobs=state.jobs.filter((j,i)=>i<50||!terminal(j.status));});
-      try{await nativeRequest('start',{jobId:job.id,url,quality:m.quality,cookies:m.cookies,format:m.format});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
+      try{await nativeRequest('start',{jobId:job.id,url,mode,quality:m.quality,cookies:m.cookies,format:m.format});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
     }
     case 'start':return startDownload(m);
     case 'cancel':return cancel(m.id);
@@ -252,7 +263,14 @@ async function handle(m,sender) {
     case 'saveBlob':return saveBlob(m);
     case 'clear':return mutate(()=>{state.jobs=state.jobs.filter(j=>!terminal(j.status));});
     case 'show':{const j=state.jobs.find(j=>j.id===m.id);if(j?.downloadId)await chrome.downloads.show(j.downloadId);else if(j?.path)await nativeRequest('show',{path:j.path});return;}
-    case 'scan':await chrome.tabs.sendMessage(m.tabId,{type:'scan'}).catch(()=>chrome.scripting.executeScript({target:{tabId:m.tabId,allFrames:true},files:['content.js']}));return;
+    case 'scan': {
+      const tab=await chrome.tabs.get(m.tabId);
+      // A supported page is still downloadable when content injection fails.
+      try {
+        await chrome.tabs.sendMessage(m.tabId,{type:'scan'}).catch(()=>chrome.scripting.executeScript({target:{tabId:m.tabId,allFrames:true},files:['content.js']}));
+      } catch(error) { if(!pageVideo(tab))throw error; }
+      return;
+    }
     default:throw new Error('未知操作');
   }
 }

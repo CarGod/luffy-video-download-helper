@@ -2,13 +2,92 @@
 """Luffy native messaging host. No listening network port, no shell command input."""
 import json, os, re, signal, struct, subprocess, sys, threading, uuid, shutil, tempfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = Path.home() / 'Downloads' / 'Luffy'
 WRITE_LOCK = threading.Lock()
 JOBS = {}
 JOB_LOCK = threading.Lock()
+MODES = ('video', 'audio', 'subtitles', 'audio_subtitles')
+NO_SUBTITLES = '当前没有可用字幕。部分视频需在下载选项中选择已登录的浏览器后重试'
+
+
+def bilibili_page(url):
+    """Use the desktop extractor, preserving the selected anthology part."""
+    u = urlparse(url)
+    if u.hostname not in ('bilibili.com', 'www.bilibili.com', 'm.bilibili.com') or u.port:
+        return None
+    match = re.fullmatch(r'/video/(BV[a-zA-Z0-9]{10}|av[1-9][0-9]*)/?', u.path)
+    if not match:
+        return None
+    part = parse_qs(u.query).get('p', [''])[-1]
+    suffix = '?p=' + part if re.fullmatch(r'[1-9][0-9]{0,7}', part) else ''
+    return f'https://www.bilibili.com/video/{match[1]}/{suffix}'
+
+
+def preferred_subtitles(manual, automatic):
+    """Pick one real caption, never Bilibili comments or a YouTube chat replay."""
+    choices = []
+    for auto, tracks in enumerate((manual or {}, automatic or {})):
+        for lang, formats in tracks.items():
+            if not formats or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', lang):
+                continue
+            code = lang.lower().replace('_', '-').removeprefix('ai-')
+            if code in ('danmaku', 'live-chat', 'comments'):
+                continue
+            language = code.split('-')[0]
+            rank = 0 if language in ('zh', 'cmn', 'yue') else 1 if language == 'en' else 2
+            priority = (rank, auto or lang.startswith('ai-'), not code.endswith('-orig'))
+            choices.append((priority, {lang: formats}))
+    return min(choices, key=lambda entry: entry[0])[1] if choices else {}
+
+
+def prefer_bilibili_cdn(play_info):
+    """Prefer the site's signed HTTPS CDN mirrors over peer-cache addresses."""
+    dash = (play_info or {}).get('dash') or {}
+    for kind in ('audio', 'video'):
+        for track in dash.get(kind) or []:
+            urls = [track.get('baseUrl') or track.get('base_url'),
+                    *(track.get('backupUrl') or track.get('backup_url') or [])]
+            for url in urls:
+                if not isinstance(url, str):
+                    continue
+                parsed = urlparse(url)
+                if (parsed.scheme == 'https' and not parsed.username and not parsed.password
+                        and (parsed.hostname or '').endswith('.bilivideo.com') and not parsed.port):
+                    track['baseUrl'] = url
+                    break
+
+
+def media_worker(argv):
+    # Keep extraction, cookies, subtitle selection and downloading in one
+    # cancellable child. A second metadata fetch can expire signed media URLs.
+    from yt_dlp import YoutubeDL, parse_options
+
+    class MediaDownloader(YoutubeDL):
+        def process_subtitles(self, video_id, normal_subtitles, automatic_captions):
+            if not self.params.get('writesubtitles'):
+                return super().process_subtitles(video_id, normal_subtitles, automatic_captions)
+            selected = preferred_subtitles(normal_subtitles, automatic_captions)
+            if selected:
+                print('LUFFY_CAPTIONS:available', flush=True)
+            return super().process_subtitles(video_id, selected, {})
+
+    options = parse_options(argv)
+    with MediaDownloader(options.ydl_opts) as downloader:
+        if any(bilibili_page(url) for url in options.urls):
+            from yt_dlp.extractor.bilibili import BiliBiliIE as BiliExtractor
+
+            # Same extractor key, scoped to this job. yt-dlp still handles
+            # WBI, access checks, cookies, Referer and matching audio tracks.
+            class BiliBiliIE(BiliExtractor):
+                def extract_formats(self, play_info):
+                    prefer_bilibili_cdn(play_info)
+                    return super().extract_formats(play_info)
+
+            downloader.add_info_extractor(BiliBiliIE())
+        return downloader.download(options.urls)
 
 
 def send(message):
@@ -40,6 +119,10 @@ def validate_url(value):
 
 def args_for(message, output=OUTPUT):
     url = validate_url(message.get('url'))
+    url = bilibili_page(url) or url
+    mode = message.get('mode', 'video')
+    if mode not in MODES:
+        raise ValueError('无效的下载模式')
     quality = str(message.get('quality', 'best'))
     if quality != 'best' and not (quality.isascii() and quality.isdigit() and 1 <= int(quality) <= 16384):
         raise ValueError('无效的画质选择')
@@ -47,16 +130,28 @@ def args_for(message, output=OUTPUT):
     if cookies not in ('none', 'chrome', 'edge', 'firefox'):
         raise ValueError('无效的浏览器登录来源')
     limit = '' if quality == 'best' else '[height<=%s]' % quality
-    args = [sys.executable, '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--no-colors', '--newline',
+    captions = mode in ('subtitles', 'audio_subtitles')
+    worker = [str(ROOT / 'host.py'), '--media'] if captions or bilibili_page(url) else ['-m', 'yt_dlp']
+    args = [sys.executable, *worker, '--ignore-config', '--no-playlist', '--no-colors', '--newline',
             '--no-warnings', '--socket-timeout', '30', '--retries', '3', '--fragment-retries', '3',
             '--js-runtimes', 'node:' + (shutil.which('node') or '/usr/local/bin/node'),
             '--no-overwrites', '--restrict-filenames', '--windows-filenames',
-            '--format', 'bv*%s+ba/b%s' % (limit, limit), '--merge-output-format', 'mp4/mkv',
             '--paths', str(output), '--output', '%(title).120B [%(id)s].%(ext)s',
             '--progress-template', 'download:LUFFY_PROGRESS:%(progress)j',
             '--print', 'before_dl:LUFFY_META:%(title)j',
             '--print', 'after_move:LUFFY_FILE:%(filepath)j', '--no-simulate',
             '--match-filter', '!is_live']
+    if mode == 'video':
+        args.extend(['--format', 'bv*%s+ba/b%s' % (limit, limit), '--merge-output-format', 'mp4/mkv'])
+    elif mode == 'subtitles':
+        args.extend(['--skip-download', '--ignore-no-formats-error'])
+    else:
+        args.extend(['--format', 'ba/b', '--extract-audio', '--audio-format', 'm4a', '--audio-quality', '192K'])
+    if captions:
+        args.extend(['--write-subs', '--write-auto-subs', '--sub-format', 'srt/vtt/best', '--convert-subs', 'srt'])
+    if mode == 'audio_subtitles':
+        # A failed caption request must not abort the audio download.
+        args.append('--ignore-errors')
     if cookies != 'none':
         args.extend(['--cookies-from-browser', cookies])
     args.extend(['--', url])
@@ -142,12 +237,17 @@ def publish_file(source, name):
 
 def preview_metadata(message):
     url=validate_url(message.get('url'))
+    url=bilibili_page(url) or url
     args_for(message) # Validate the explicit cookie choice too.
-    args=[sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--skip-download','--dump-single-json','--no-warnings','--socket-timeout','15','--retries','1','--js-runtimes','node:'+(shutil.which('node') or '/usr/local/bin/node')]
+    worker = [str(ROOT / 'host.py'), '--media'] if bilibili_page(url) else ['-m', 'yt_dlp']
+    args=[sys.executable,*worker,'--ignore-config','--no-playlist','--skip-download','--dump-single-json','--no-warnings','--socket-timeout','15','--retries','1','--js-runtimes','node:'+(shutil.which('node') or '/usr/local/bin/node')]
     if message.get('cookies','none')!='none':args+=['--cookies-from-browser',message['cookies']]
     args+=['--',url]
-    result=subprocess.run(args,capture_output=True,text=True,timeout=70)
-    if result.returncode:raise ValueError(result.stderr[-1000:] or '无法解析预览')
+    try:
+        result=subprocess.run(args,capture_output=True,text=True,timeout=70)
+    except subprocess.TimeoutExpired:
+        raise ValueError('预览解析超时，请稍后重试') from None
+    if result.returncode:raise ValueError(download_error(result.stderr, '无法解析预览'))
     data=json.loads(result.stdout)
     if data.get('_type') in ('playlist','multi_video'):raise ValueError('请使用单个视频链接预览')
     formats=[f for f in data.get('formats',[]) if f.get('url','').startswith(('http://','https://')) and f.get('vcodec') != 'none' and (f.get('height') or f.get('vcodec')) and not f.get('has_drm') and f.get('ext') in ('mp4','webm')]
@@ -157,19 +257,70 @@ def preview_metadata(message):
     return {'qualities':sorted({int(f['height']) for f in formats if isinstance(f.get('height'),(int,float)) and 1 <= f['height'] <= 16384},reverse=True),'title':data.get('title','视频预览')[:300],'duration':data.get('duration'),'poster':data.get('thumbnail'),'url':(selected.get('manifest_url') if selected.get('acodec')=='none' and 'm3u8' in selected.get('protocol','') else selected.get('url')) if selected else None,'type':'hls' if selected and 'm3u8' in selected.get('protocol','') else 'file','headers':headers,'page':url}
 
 
+def download_error(raw, fallback):
+    # Never send raw extractor errors (signed URLs, HTTP headers and local
+    # browser details) through the extension or MCP.
+    text = raw.lower()
+    if 'cookie' in text or 'keychain' in text:
+        return '无法读取浏览器登录信息，请确认浏览器选择或改用未登录模式'
+    if 'login' in text or 'sign in' in text or '403' in text:
+        return '网站拒绝访问，请确认视频权限，或选择已登录的浏览器重试'
+    if 'rate limit' in text or '429' in text or '412' in text:
+        return '网站暂时限制了请求，请稍后重试'
+    if 'format is not available' in text:
+        return '所选画质或音轨不可用，请换用最佳画质或确认视频权限'
+    if 'ffmpeg' in text or 'ffprobe' in text:
+        return '媒体处理失败，请检查本机 FFmpeg 和 FFprobe'
+    return fallback
+
+
+def check_tracks(path, audio_only):
+    data = json.loads(subprocess.check_output([
+        'ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type,duration',
+        '-of', 'json', str(path)], timeout=30, stderr=subprocess.DEVNULL))
+    tracks = {s['codec_type']: s for s in data.get('streams', [])}
+    if 'audio' not in tracks:
+        raise ValueError('未检测到音轨，请确认视频权限后重新下载')
+    if audio_only:
+        if path.suffix.lower() != '.m4a' or 'video' in tracks:
+            raise ValueError('音频提取失败，未生成纯音频 M4A')
+        return
+    if 'video' not in tracks:
+        raise ValueError('未检测到视频轨道')
+    audio = float(tracks['audio'].get('duration') or 0)
+    video = float(tracks['video'].get('duration') or 0)
+    if audio and video and audio + 2 < video:
+        raise ValueError('下载的音轨不完整，请重新下载')
+
+
+def caption_file(work):
+    # --skip-download does not guarantee an after_move event. The private
+    # job directory only contains this job's files; exclude partial downloads.
+    for extension in ('srt', 'vtt'):
+        for path in work.glob('*.' + extension):
+            if not path.is_symlink() and path.is_file():
+                with path.open('rb') as stream:
+                    if b'-->' in stream.read(65536):
+                        return path
+    return None
+
+
 def download(message, job):
     ident = message['jobId']
     last_error = ''
     saved = []
+    captions_available = False
     work=None
     try:
         fmt=output_format(message)
         OUTPUT.mkdir(parents=True, exist_ok=True)
         work=Path(tempfile.mkdtemp(prefix='.luffy-',dir=OUTPUT))
         args = args_for(message,work)
-        OUTPUT.mkdir(parents=True, exist_ok=True)
+        mode = message.get('mode', 'video')
+        detail = {'video': '本机助手下载中 · 音视频可能分轨下载', 'audio': '下载音频中',
+                  'subtitles': '下载字幕中', 'audio_subtitles': '下载音频与字幕中'}[mode]
         if job['cancelled']:
-            return
+            raise RuntimeError('已取消')
         send({'event': 'job', 'id': ident, 'patch': {'status': 'preparing', 'detail': '解析网站视频'}})
         process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding='utf-8', errors='replace', start_new_session=True)
@@ -184,33 +335,66 @@ def download(message, job):
                     total = p.get('total_bytes') or p.get('total_bytes_estimate') or 0
                     send({'event': 'job', 'id': ident, 'patch': {'status': 'downloading', 'bytes': size,
                          'progress': min(98, round(size / total * 100)) if total else 0,
-                         'detail': '本机助手下载中 · 音视频可能分轨下载'}})
+                         'detail': detail}})
                 except (ValueError, TypeError):
                     pass
             elif line.startswith('LUFFY_META:'):
                 title = json.loads(line.split(':', 1)[1])
                 if isinstance(title, str):
                     send({'event':'job','id':ident,'patch':{'title':title[:300]}})
+            elif line.startswith('LUFFY_CAPTIONS:available'):
+                captions_available = True
             elif line.startswith('LUFFY_FILE:'):
                 path = Path(json.loads(line.split(':', 1)[1])).resolve()
-                if path.is_relative_to(OUTPUT.resolve()) and path.is_file():
-                    saved.append(str(path))
+                if path.parent == work.resolve() and path.is_file() and path.stat().st_size:
+                    saved.append(path)
             elif line.startswith('ERROR:'):
                 last_error = line.strip()[:1200]
-            elif '[Merger]' in line or '[Fixup' in line:
+            elif mode == 'video' and ('[Merger]' in line or '[Fixup' in line):
                 send({'event': 'job', 'id': ident, 'patch': {'status': 'merging', 'detail': 'FFmpeg 合并音视频'}})
         code = process.wait()
+        process.stdout.close()
         if job['cancelled']:
-            send({'event':'job','id':ident,'patch':{'status':'cancelled'}})
-        elif code == 0 and saved:
-            source=Path(saved[0])
-            converted=convert_file(source,fmt,job,ident,work)
-            if job['cancelled']:raise RuntimeError('已取消')
-            name=source.stem+converted.suffix
-            final=publish_file(converted,name)
-            send({'event':'job','id':ident,'patch':{'status':'complete','progress':100,'path':str(final),'detail':'已保存到 Downloads/Luffy'}})
-        else:
-            send({'event':'job','id':ident,'patch':{'status':'error','error':last_error or '没有生成视频文件；可能为直播、不可用视频或网站需要登录'}})
+            raise RuntimeError('已取消')
+        if code and not (mode == 'audio_subtitles' and saved):
+            fallback = '字幕下载失败，请稍后重试' if mode == 'subtitles' else '下载失败，请确认视频可用、非直播且本机助手已更新'
+            raise ValueError(download_error(last_error, fallback))
+        outputs = []
+        detail = '文件已保存'
+        if mode != 'subtitles':
+            if not saved:
+                raise ValueError('没有生成媒体文件，请确认视频可用且非直播')
+            source = saved[0]
+            if mode == 'video':
+                converted = convert_file(source, fmt, job, ident, work)
+                if bilibili_page(message['url']):
+                    check_tracks(converted, audio_only=False)
+                outputs.append((converted, source.stem + converted.suffix))
+            else:
+                check_tracks(source, audio_only=True)
+                outputs.append((source, source.name))
+        if mode in ('subtitles', 'audio_subtitles'):
+            subtitle = caption_file(work)
+            if subtitle:
+                outputs.append((subtitle, subtitle.name))
+            else:
+                reason = '字幕下载失败，请稍后重试' if captions_available else NO_SUBTITLES
+                if mode == 'subtitles':
+                    raise ValueError(reason)
+                detail = '音频已保存。' + reason
+        if job['cancelled']:
+            raise RuntimeError('已取消')
+        files = []
+        for path, name in outputs:
+            try:
+                files.append(publish_file(path, name))
+            except OSError:
+                if not files:
+                    raise
+                detail = '音频已保存。字幕文件保存失败，请检查磁盘空间和目录权限'
+        send({'event':'job', 'id':ident, 'patch':{
+            'status':'complete', 'progress':100, 'path':str(files[0]), 'paths':list(map(str, files)),
+            'filename':files[0].name, 'detail':detail, 'bytes':sum(f.stat().st_size for f in files)}})
     except Exception as e:
         send({'event':'job','id':ident,'patch':{'status':'cancelled' if job['cancelled'] else 'error','error':'' if job['cancelled'] else str(e)[:1200]}})
     finally:
@@ -242,7 +426,7 @@ def handle(message):
         action = message.get('type')
         if action == 'status':
             import yt_dlp.version
-            result = {'version':yt_dlp.version.__version__, 'ffmpeg':bool(shutil.which('ffmpeg')), 'output':str(OUTPUT)}
+            result = {'version':yt_dlp.version.__version__, 'ffmpeg':bool(shutil.which('ffmpeg')), 'output':str(OUTPUT), 'modes':MODES}
         elif action == 'preview':
             result=preview_metadata(message)
         elif action in ('start','convert'):
@@ -332,4 +516,6 @@ def main():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--media']:
+        sys.exit(media_worker(sys.argv[2:]))
     main()

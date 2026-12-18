@@ -12,6 +12,31 @@ npm run build
 
 The JavaScript suite covers media classification, filenames, HLS parsing and AES, media grouping, MCP page matching and operation selection. Python checks cover native command construction, format conversion and the Unix socket bridge.
 
+## Bilibili and download modes (0.5.0)
+
+Run Python tests with the helper's Python environment to include the MCP SDK
+and yt-dlp cases. The offline media tests use FFmpeg and FFprobe.
+
+```sh
+"$HOME/Library/Application Support/LuffyVideoHelper/venv/bin/python" -m unittest discover -s tests -p '*_test.py'
+npm run pack
+```
+
+- The list and background tests check page identification without media requests,
+  stale parts, blocked script injection, single-candidate selection, and older helpers.
+- Popup and MCP tests cover mode selection, default routing, invalid modes,
+  path lists and partial results. Local audio, video and subtitle fixtures exercise
+  the native downloader without a site login.
+- In Ego, playback of BV1ZZmdzoEho used a blob URL and separate DASH tracks.
+  Running the list model on the observed page and segment paths yielded one page item.
+  The built popup was separately exercised with simulated extension APIs in Ego.
+- The anonymous native check on that page produced a 480p-capped MP4 with H.264
+  and AAC tracks of 1029.76 seconds each, plus a separate M4A in audio mode.
+  Both decoded fully. No CC track was accessible anonymously. The combined job
+  kept the M4A and explained the missing captions. A successful SRT export was
+  verified with a fixture. Signed-in access, live YouTube downloads and a live
+  installed-extension-to-host run remain unverified.
+
 ## Optional MCP output directory (local change)
 
 The Python suite additionally covers the optional `output_directory` schema,

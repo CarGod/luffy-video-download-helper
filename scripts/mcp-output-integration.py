@@ -47,7 +47,18 @@ async def main():
 
         def send(message):
             payload = message['request']
-            if payload['action'] == 'download':
+            if payload['action'] == 'connection':
+                result = {'modes': ['video', 'audio', 'subtitles', 'audio_subtitles']}
+            elif payload['action'] == 'download' and payload.get('mode') == 'audio_subtitles':
+                audio = staging / 'sound.m4a'
+                captions = staging / 'sound.zh.srt'
+                subprocess.run(['ffmpeg', '-v', 'error', '-i', str(fixture), '-vn', '-c:a', 'copy', str(audio)], check=True)
+                captions.write_text('1\n00:00:00,000 --> 00:00:01,000\n测试\n')
+                jobs.append({'id': 'combined', 'status': 'complete', 'progress': 100,
+                             'path': str(audio), 'paths': [str(audio), str(captions)],
+                             'type': 'native', 'mode': payload['mode']})
+                result = {'jobId': 'combined', 'transport': 'native'}
+            elif payload['action'] == 'download':
                 job_id = 'fixture-' + str(len(jobs) + 1)
                 source = staging / ('default.mp4' if not jobs else 'synthetic.mp4')
                 shutil.copyfile(fixture, source)
@@ -75,6 +86,8 @@ async def main():
                     await client.initialize()
                     tools = await client.list_tools()
                     schema = next(t for t in tools.tools if t.name == 'download_video').inputSchema
+                    assert schema['properties']['mode']['default'] == 'video'
+                    assert 'mode' not in schema['required']
                     assert 'output_directory' in schema['properties']
                     assert 'output_directory' not in schema['required']
 
@@ -120,7 +133,19 @@ async def main():
                     assert not (staging / 'synthetic.mp4').exists()
                     assert digest(staging / 'default.mp4') == checksum
                     subprocess.run(['ffmpeg', '-v', 'error', '-i', second['path'], '-f', 'null', '-'], check=True)
-                    evidence = {'schema_required': schema['required'], 'directory_schema': schema['properties']['output_directory'],
+                    combined = await call('download_video', {**arguments, 'mode': 'audio_subtitles',
+                                                             'output_directory': str(target)})
+                    for _ in range(80):
+                        third = (await call('get_jobs', {'connection': connection, 'job_id': combined['jobId']}))['jobs'][0]
+                        if third['status'] != 'saving':
+                            break
+                        await asyncio.sleep(.05)
+                    assert third['status'] == 'complete', third
+                    audio, captions = map(Path, third['paths'])
+                    assert audio.parent == captions.parent == target
+                    assert str(audio) == third['path'] and '测试' in captions.read_text()
+                    subprocess.run(['ffmpeg', '-v', 'error', '-i', str(audio), '-f', 'null', '-'], check=True)
+                    evidence = {'combined_job': third, 'schema_required': schema['required'], 'directory_schema': schema['properties']['output_directory'],
                                 'default_job': first, 'default_saved_evidence': str(default_evidence),
                                 'custom_job': second, 'sha256': checksum,
                                 'existing_conflict_sha256': occupied_checksum, 'full_decode': 'passed',

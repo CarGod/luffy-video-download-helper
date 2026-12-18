@@ -17,7 +17,7 @@ No account, subscription, or remote activation. Media processing runs on your co
 
 - **Discovery and preview:** detect MP4 / WebM, HLS and DASH; display covers, previews and download options.
 - **HLS downloads:** choose quality and audio; merge TS / fMP4 segments, including byte ranges and ordinary AES-128 encryption.
-- **YouTube / X:** recognize video detail pages and resolve them with local yt-dlp; select quality and MP4 / MKV / original output.
+- **Bilibili / YouTube / X:** recognize video detail pages and resolve them with local yt-dlp; select quality and MP4 / MKV / original output.
 - **Job management:** track progress, cancel downloads and reveal saved files. Closing the popup does not stop downloads.
 - **Local MCP:** let an Agent inspect the active page, select a video, download it and check the result.
 
@@ -25,11 +25,28 @@ No account, subscription, or remote activation. Media processing runs on your co
 | --- | --- |
 | Direct MP4 / WebM | Browser download manager; original format |
 | HLS video on demand | Browser merge to MP4, or native helper |
-| YouTube / X video detail pages | Local yt-dlp + FFmpeg |
+| Bilibili / YouTube / X video detail pages | Local yt-dlp + FFmpeg |
 | DASH | Detected and routed to the native helper; no dedicated acceptance test yet |
 | DRM / SAMPLE-AES / live streams | Not supported |
 
 Video downloads have no configured file-size cap. Browser HLS processes one job at a time, waiting for the current file to finish saving before starting the next. Practical capacity depends on available memory and the browser environment. The native helper handles up to two concurrent jobs. Login, regional restrictions, expiring signatures and anti-automation measures can affect availability; compatibility with every website is not guaranteed.
+
+## 0.5.0 changes
+
+Bilibili BV and av video pages now show a single current-video card, including the selected part. After changing parts, select the new card or call `list_videos` again. The helper uses yt-dlp to resolve the page, prefers matching HTTPS CDN mirrors supplied by the site and checks both tracks before saving. Blob URLs and individual DASH segments are excluded.
+
+Choose the output on the card or set the optional `mode` argument on MCP `download_video`.
+
+| Mode | Output |
+| --- | --- |
+| `video` (default) | Existing full video workflow |
+| `audio` | M4A |
+| `subtitles` | One caption file, preferably SRT, with VTT fallback |
+| `audio_subtitles` | Separate files, retaining the audio if captions are unavailable |
+
+The three new modes require the native helper. Captions prefer Chinese, then English, then other languages. Automatic captions are supported. Danmaku and live chat are excluded. Choose the Bilibili or YouTube page item for captions as direct links may lack them. Missing captions produce a message. No speech transcription is performed. Video quality and format apply to video only. HLS variant and track indices are for browser video downloads.
+
+Downloads are anonymous by default. For restricted qualities and captions, explicitly choose a signed-in Chrome, Edge or Firefox profile in the download settings. MCP clients should only set `cookies` to `chrome`, `edge` or `firefox` with permission. Never paste cookie values. Importing an Ego login is unsupported.
 
 ## 0.4.6 changes
 
@@ -64,7 +81,7 @@ Open `chrome://extensions` in Chrome or `edge://extensions` in Edge:
 
 After editing the source, run `npm run build` and reload the extension.
 
-### 2. Install the native helper (required for YouTube / X / MCP)
+### 2. Install the native helper (required for Bilibili / YouTube / X / MCP)
 
 The installer currently supports **macOS only**. It requires Python 3.10+, Node.js and FFmpeg, including ffprobe. Direct browser downloads and browser-based HLS do not require the helper.
 
@@ -125,6 +142,7 @@ Try asking your Agent: **“Use Luffy to list videos on the current page, downlo
   "tab_id": 123,
   "page_url": "unchanged value from list_videos",
   "media_id": "from list_videos",
+  "mode": "audio_subtitles",
   "output_directory": "/Users/your-name/mycloud/media"
 }
 ```
@@ -133,7 +151,9 @@ Chrome's [`downloads.download`](https://developer.chrome.com/docs/extensions/ref
 
 Save failures return `error`, `source_path` and possibly `attempted_path`, retaining the staging source and never redownloading automatically. Failed source cleanup returns a `warning`. If submission succeeded but destination registration handling failed, the result retains the job ID and includes `output_directory_error`; inspect `get_jobs` to determine the actual location. A submission timeout may already have started a download without registering the destination: inspect jobs before retrying. Private destination records under `~/.luffy-video-helper/run/output-directories/` allow reconnecting MCP clients to resume pending saves on the same browser connection. Interrupted publication is reported as uncertain and requires file inspection. The target filesystem must support hard links for atomic, non-overwriting publication; unsupported filesystems produce an explicit error and retain the source.
 
-To update an existing installation, copy `native/mcp_server.py` and `native/output_directory.py` into the helper installation directory, then reconnect the MCP client after active tasks finish. No extension reload or native download host restart is required. The installer includes the new module for fresh installations.
+`get_jobs` returns all outputs in `paths`. The first file remains available as `path` and `filename`. Check `detail` if combined mode produced only one file. Files are moved individually. On partial failure inspect `paths` and `source_paths` before retrying.
+
+To upgrade to 0.5.0, let running jobs finish, rerun `Install-Luffy-Helper.command`, reload the updated extension and the video page, then reconnect the MCP client. Restart the browser if the previous native host is still active.
 
 ## Privacy and permissions
 
