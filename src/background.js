@@ -5,6 +5,10 @@ import { createMcpHandler } from './mcp.js';
 import { classify, httpURL, filename, fileExtension, terminal } from './media.js';
 import { groupedMedia } from './media-groups.js';
 import { capturePageVideo, matchingXMedia, resolveNativeSource } from './page-media.js';
+import { createHistory, subtitlePage } from './history.js';
+import { setupUpdates, checkUpdates } from './updates.js';
+const history = createHistory(chrome.storage.local);
+setupUpdates(chrome);
 const requestHeaders = new Map();
 let nativePort;
 let mcpEnabled=false;
@@ -30,7 +34,7 @@ function connectNative(){
   return nativePort;
 }
 function nativeRequest(type,data={}){
-  return new Promise((resolve,reject)=>{const requestId=crypto.randomUUID();const timer=setTimeout(()=>{nativePending.delete(requestId);reject(new Error('本机助手响应超时'));},type==='preview'?85000:20000);nativePending.set(requestId,{resolve,reject,timer});try{connectNative().postMessage({type,requestId,...data});}catch(e){clearTimeout(timer);nativePending.delete(requestId);reject(e);}});
+  return new Promise((resolve,reject)=>{const requestId=crypto.randomUUID();const timer=setTimeout(()=>{nativePending.delete(requestId);reject(new Error('本机助手响应超时'));},['preview','subtitleText'].includes(type)?85000:20000);nativePending.set(requestId,{resolve,reject,timer});try{connectNative().postMessage({type,requestId,...data});}catch(e){clearTimeout(timer);nativePending.delete(requestId);reject(e);}});
 }
 let state = {media:{}, jobs:[]};
 const ready = chrome.storage.session.get('state').then(x=>{if(x.state)state=x.state;});
@@ -192,6 +196,7 @@ async function pageMedia(tabId,url) {
 function trustedPage(sender) {return sender.id===chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL('')) && !sender.tab?.incognito;}
 async function handle(m,sender) {
   await init;
+  if(m.type==='recordRecent' && sender.id===chrome.runtime.id) return history(m,sender);
   if(m.type==='discovered') {
     if(sender.id!==chrome.runtime.id||!sender.tab||sender.tab.incognito)return;
     return discover(sender.tab.id,{url:m.url,title:String(m.title||'').slice(0,300),page:sender.url,poster:/^https?:/.test(m.poster||'')?m.poster:undefined,duration:Number.isFinite(m.duration)?m.duration:undefined});
@@ -200,6 +205,11 @@ async function handle(m,sender) {
   const fromEngine=sender.url===chrome.runtime.getURL('offscreen.html');
   if(['patch','headerRule','removeRule','saveBlob'].includes(m.type)&&!fromEngine)throw new Error('消息来源无效');
   switch(m.type) {
+    case 'historyStatus':
+    case 'historySetEnabled':
+    case 'recent':
+    case 'clearRecent':return history(m);
+    case 'checkUpdates':return checkUpdates(chrome,m.force===true);
     case 'state':{
       for(const j of state.jobs.filter(j=>j.downloadId&&!terminal(j.status))){
         const [d]=await chrome.downloads.search({id:j.downloadId});
@@ -223,7 +233,8 @@ async function handle(m,sender) {
       await mcpReady;
       if(typeof m.enabled!=='boolean')throw Error('无效的 MCP 开关');
       mcpEnabled=m.enabled;
-      await chrome.storage.local.set({mcpEnabled});
+      const {historyEnabled}=await chrome.storage.local.get('historyEnabled');
+      await chrome.storage.local.set({mcpEnabled,...(historyEnabled==null?{historyReset:crypto.randomUUID()}:{})});
       if(mcpEnabled)await chrome.alarms.create('luffy-mcp-connect',{periodInMinutes:1});
       else await chrome.alarms.clear('luffy-mcp-connect');
       try{return {enabled:mcpEnabled,...await nativeRequest('mcpControl',{enabled:mcpEnabled})};}
@@ -235,13 +246,28 @@ async function handle(m,sender) {
       await mutate(()=>state.jobs.unshift(job));
       try{await nativeRequest('convert',{jobId:job.id,path:source.path});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
     }
+    case 'subtitleText':
     case 'nativeStart':{
-      const mode=downloadMode(m.mode);
-      // Older hosts ignore unknown fields and would download a full video.
-      if(mode!=='video' && !(await nativeRequest('status')).modes?.includes(mode))
+      const text=m.type==='subtitleText';
+      const mode=text?'subtitles':downloadMode(m.mode);
+      // Probe older hosts before checking the current tab: checking it last
+      // keeps the page identity guard close to the actual download.
+      const status=!text && mode!=='video' ? await nativeRequest('status') : null;
+      if(status && !status.modes?.includes(mode))
         throw Error('音频和字幕需要新版助手，请重新运行 Install-Luffy-Helper.command 后重载扩展');
-      const source=await resolveNativeSource({...m,url:httpURL(m.url)},{getTab:id=>chrome.tabs.get(id),getPageMedia:pageMedia});
-      const job={id:crypto.randomUUID(),mode,title:m.title||new URL(source.url).hostname,type:'native',status:'queued',progress:0,bytes:0,createdAt:Date.now()};
+      let source, title=m.title;
+      if(m.recentId!=null){
+        const record=await history({type:'lookup',recentId:m.recentId});
+        ({title,...source}=record);
+      }else if(text && m.tabId==null){
+        source={url:subtitlePage(m.url)};
+      }else{
+        source=await resolveNativeSource({...m,mode,url:httpURL(m.url)},{getTab:id=>chrome.tabs.get(id),getPageMedia:pageMedia});
+      }
+      if(text)return nativeRequest('subtitleText',{...source,cookies:m.cookies});
+      if(source.xAsset && !(status ?? await nativeRequest('status')).xAsset)
+        throw Error('请更新本机助手后再下载 X 播放记录');
+      const job={id:crypto.randomUUID(),mode,title:title||new URL(source.url).hostname,type:'native',status:'queued',progress:0,bytes:0,createdAt:Date.now()};
       await mutate(()=>{if(state.jobs.filter(j=>j.type==='native'&&!terminal(j.status)).length>=2)throw new Error('本机助手最多同时下载两个任务');state.jobs.unshift(job);state.jobs=state.jobs.filter((j,i)=>i<50||!terminal(j.status));});
       try{await nativeRequest('start',{jobId:job.id,...source,mode,quality:m.quality,cookies:m.cookies,format:m.format});}catch(e){await persistPatch(job.id,{status:'error',error:e.message});throw e;}return job.id;
     }

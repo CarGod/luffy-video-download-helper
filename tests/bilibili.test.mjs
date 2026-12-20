@@ -43,12 +43,12 @@ test('background handles blocked page injection and refuses old native hosts bef
     queueMicrotask(()=>port.onMessage.fire({requestId:m.requestId,ok:true,value:m.type==='status'?status:true}));
   }};
   const fail=async()=>{throw Error('injection denied');};
-  const runtime={id:'test',getURL:path=>'chrome-extension://test/'+path,getContexts:async()=>[],
+  const runtime={id:'test',getManifest:()=>({version:'0.6.0'}),getURL:path=>'chrome-extension://test/'+path,getContexts:async()=>[],
     connectNative:()=>port,onMessage:event(),onConnect:event(),onStartup:event()};
-  const store={get:async()=>({}),set:async()=>{}};
+  const store={get:async key=>key==='releaseCache'?{releaseCache:{version:'0.6.0',at:Date.now()}}:{},set:async()=>{}};
   globalThis.chrome={runtime,storage:{local:store,session:store},
     tabs:{get:async()=>({url:video}),sendMessage:fail,onUpdated:event(),onRemoved:event()},
-    scripting:{executeScript:fail},alarms:{onAlarm:event(),clear:async()=>{}},
+    scripting:{executeScript:fail},alarms:{onAlarm:event(),get:async()=>null,create:async()=>{},clear:async()=>{}},
     webRequest:{onCompleted:event(),onErrorOccurred:event(),onHeadersReceived:event(),onBeforeSendHeaders:event()},
     declarativeNetRequest:{getSessionRules:async()=>[],updateSessionRules:async()=>{}},downloads:{onChanged:event()}};
   await import('../src/background.js');

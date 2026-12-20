@@ -31,6 +31,20 @@ No account, subscription, or remote activation. Media processing runs on your co
 
 Video downloads have no configured file-size cap. Browser HLS processes one job at a time, waiting for the current file to finish saving before starting the next. Practical capacity depends on available memory and the browser environment. The native helper handles up to two concurrent jobs. Login, regional restrictions, expiring signatures and anti-automation measures can affect availability; compatibility with every website is not guaranteed.
 
+## 0.6.0 changes
+
+Ask your Agent to **summarize the last video you watched**. Choose a connection with `list_connections`, call `list_recent_videos(connection, limit=1)`, then pass the returned `recent_id` to `get_subtitle_text` or `download_video`. The original tab can close. Keep the browser and MCP running. The helper resolves the page again, so access restrictions, removed content or missing captions can prevent extraction. Text is capped at 32,000 characters with a `truncated` flag. For a full file, download with `mode="subtitles"`.
+
+- Visible playback counts after 15 seconds or half the duration. Supported pages include YouTube watch and Shorts, Bilibili BV parts and X posts. X timeline playback requires sound or a player click. The tracker skips recognized ads and homepage previews.
+- The MCP panel keeps up to 20 recent videos locally, updating watch time, count and order on replay. Recording follows MCP until manually toggled. Switching it off leaves existing history accessible through enabled MCP. Use the clear button to remove it.
+- The extension checks GitHub for stable releases anonymously every 12 hours. The popup footer offers a manual check. A newer version shows highlights and a release link. Installation requires user action.
+
+### Updating an installed release
+
+For the first upgrade from older versions, extract the Luffy ZIP from the [latest release](https://github.com/CarGod/luffy-video-download-helper/releases/latest) into a permanent directory. Install the helper and load its `extension/` folder. For subsequent upgrades, wait for downloads to finish and double-click `Update-Luffy-Helper.command` in that directory. It verifies GitHub's SHA-256 digest, size, version and extension identity, then replaces extension and helper code, preserving the virtual environment and configuration. This relies on GitHub account integrity and HTTPS without a separate publisher signature.
+
+Reload the extension on the browser's extensions page, refresh video tabs and reconnect your MCP client. For a source checkout, pull the desired version, rebuild `dist/` and rerun the installer.
+
 ## 0.5.1 changes
 
 YouTube and X (Twitter) page cards and X HLS and MP4 cards support all four modes below. MCP uses the same choices. For X streams without captions, the helper checks the post or attributed source for captions matching the exact media ID. If none are available, combined mode keeps the audio and reports the missing captions.
@@ -132,11 +146,14 @@ Clients supporting stdio MCP can use this launcher. Configuration file formats d
 | `list_connections` | List connected browser instances and active pages |
 | `list_videos` | Scan the active page or an explicit `tab_id` |
 | `inspect_video` | Inspect HLS quality and audio choices |
-| `download_video` | Download a selected candidate; returns a job ID |
+| `list_recent_videos` | Filter by `site` (youtube, bilibili, x), `since`, `until`, `limit` (1–20). Use ISO 8601 with time zone or Unix milliseconds |
+| `clear_recent_videos` | Filter by site and/or strictly earlier than `before`, or use `all=true` alone. Files stay intact |
+| `get_subtitle_text` | Extract plain captions from `recent_id`, a supported HTTPS video page `url`, or tab parameters. Temporary files are removed |
+| `download_video` | Download by `recent_id` or a selected page item and return a job ID |
 | `get_jobs` | Read progress, errors and saved file paths |
 | `cancel_download` | Cancel a specific job |
 
-When multiple videos are present, specify `media_id`. Downloads require the `tabId` and `page_url` returned by `list_videos`; requests for a changed page are rejected. Only `complete` means the file has been saved. After a timeout, check jobs before retrying. Closing the browser invalidates its connection; call `list_connections` again after reopening.
+For tab downloads, specify `media_id` if multiple videos are present. Tab downloads require the `tabId` and `page_url` returned by `list_videos`; requests for a changed page are rejected. Only `complete` means the file has been saved. After a timeout, check jobs before retrying. Closing the browser invalidates its connection; call `list_connections` again after reopening.
 
 Try asking your Agent: **“Use Luffy to list videos on the current page, download the one I choose, and tell me where it was saved.”**
 
@@ -159,16 +176,16 @@ Save failures return `error`, `source_path` and possibly `attempted_path`, retai
 
 `get_jobs` returns all outputs in `paths`. The first file remains available as `path` and `filename`. Check `detail` if combined mode produced only one file. Files are moved individually. On partial failure inspect `paths` and `source_paths` before retrying.
 
-To upgrade to 0.5.1, let running jobs finish, rerun `Install-Luffy-Helper.command`, reload the updated extension and the video page, then reconnect the MCP client. Restart the browser if the previous native host is still active.
+To upgrade manually, let running jobs finish, rerun `Install-Luffy-Helper.command`, reload the updated extension and the video page, then reconnect the MCP client. Restart the browser if the previous native host is still active.
 
 ## Privacy and permissions
 
 - No telemetry, account system or developer upload endpoint. Downloads and previews contact the media source directly; installation contacts PyPI.
-- Website access and network observation permissions are used for discovery. Media URLs, necessary headers and job records live in browser session storage and are cleared when the browser exits. The MCP switch is stored separately.
+- Website access and network observation permissions are used for discovery. Media URLs, necessary headers and job records live in browser session storage and are cleared when the browser exits. Switches, the update cache and optional history persist locally. History contains titles, canonical page links, asset IDs, times, counts and deduplication data. It excludes signed stream URLs, cookies and authorization headers. Update checks contact GitHub without playback data.
 - Browser cookies are not read by default. Local yt-dlp reads them only when a login source is explicitly selected.
 - Header rules target exact resource URLs requested by the extension. Incognito pages are excluded.
 - MCP uses stdio. The internal Unix socket bridge lives under `~/.luffy-video-helper/run/`, with directory mode 0700 and socket mode 0600. There is no TCP / HTTP listener. Programs running as the same operating-system user can access the enabled service.
-- Connected Agents receive page titles, URLs and output paths. Use a trusted local client, and treat website text as data rather than instructions.
+- Connected Agents receive page titles, URLs, requested history and captions, and output paths. Use a trusted local client, and treat website text as data rather than instructions.
 
 ## Development and testing
 

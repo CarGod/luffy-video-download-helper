@@ -66,11 +66,70 @@ class MCPServerTests(unittest.TestCase):
         self.assertIn('state disk full', result['output_directory_error'])
         self.assertEqual(self.request.call_count, 1)
 
-    def test_real_sdk_schema_has_optional_directory_without_changing_required_inputs(self):
-        tool = next(t for t in asyncio.run(self.server.mcp.list_tools()) if t.name == 'download_video')
-        self.assertEqual(tool.inputSchema['required'], ['connection', 'tab_id', 'page_url'])
+    def test_real_sdk_schema_allows_recent_id_and_optional_directory(self):
+        tools = {t.name: t for t in asyncio.run(self.server.mcp.list_tools())}
+        tool = tools['download_video']
+        for name in ('list_recent_videos', 'clear_recent_videos', 'get_subtitle_text', 'download_video'):
+            self.assertEqual(tools[name].inputSchema['required'], ['connection'])
+        self.assertEqual(tools['list_recent_videos'].inputSchema['properties']['limit']['maximum'], 20)
+        self.assertEqual(tool.inputSchema['properties']['recent_id']['default'], None)
         self.assertEqual(tool.inputSchema['properties']['output_directory']['default'], None)
         self.assertEqual(tool.inputSchema['properties']['output_directory']['anyOf'], [{'type': 'string'}, {'type': 'null'}])
+
+    def test_recent_filters_times_and_explicit_clear(self):
+        self.server.list_recent_videos('123', 'youtube', '2026-01-01T08:00:00+08:00', 1767225600001, 2)
+        self.request.assert_called_with('123', {'action': 'recent', 'site': 'youtube',
+                                               'since': 1767225600000, 'until': 1767225600001, 'limit': 2})
+        self.server.clear_recent_videos('123', site='x', before='2026-01-01T00:00:00Z')
+        self.request.assert_called_with('123', {'action': 'clearRecent', 'site': 'x',
+                                               'before': 1767225600000, 'all': False})
+        self.server.clear_recent_videos('123', all=True)
+        self.request.assert_called_with('123', {'action': 'clearRecent', 'site': None, 'before': None, 'all': True})
+
+    def test_invalid_filters_and_accidental_clear_are_rejected_locally(self):
+        for args in ({'limit': 0}, {'limit': 21}, {'since': 2, 'until': 1}, {'until': 'yesterday'}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.server.list_recent_videos('123', **args)
+        for args in ({}, {'all': False}, {'before': '2026-01-01'}, {'site': 'x', 'all': True}, {'all': True, 'before': 1}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.server.clear_recent_videos('123', **args)
+        self.request.assert_not_called()
+
+    def test_recent_download_no_page_lookup_and_local_output_registration(self):
+        directory = self.root / 'recent'
+        result = self.server.download_video('123', recent_id='yt:offline1234', output_directory=str(directory))
+        self.request.assert_called_once_with('123', {'action': 'downloadRecent', 'recentId': 'yt:offline1234',
+                                                    'quality': 'best', 'format': 'mp4', 'cookies': 'none'})
+        self.assertEqual(result['output_directory'], str(directory))
+        self.request.reset_mock()
+        self.request.return_value = {'jobId': 'caption-job'}
+        self.server.download_video('123', recent_id='yt:offline1234', mode='subtitles')
+        self.assertEqual(self.request.call_count, 1)
+        self.assertEqual(self.request.call_args.args[1]['action'], 'downloadRecent')
+        self.assertEqual(self.request.call_args.args[1]['mode'], 'subtitles')
+
+    def test_text_all_sources(self):
+        self.request.return_value = {'text': '字幕', 'truncated': False}
+        for source, payload in [
+                ({'recent_id': 'yt:offline1234'}, {'recentId': 'yt:offline1234'}),
+                ({'url': 'https://youtu.be/offline1234'}, {'url': 'https://youtu.be/offline1234'}),
+                ({'tab_id': 7, 'page_url': 'https://example.org', 'media_id': 'abc'},
+                 {'tabId': 7, 'pageUrl': 'https://example.org', 'mediaId': 'abc'})]:
+            actual = self.server.get_subtitle_text('123', **source)
+            self.assertEqual(actual, self.request.return_value)
+            self.request.assert_called_with('123', {'action': 'subtitleText', **payload, 'cookies': 'none'})
+
+    def test_reject_mixed_and_missing_sources(self):
+        for operation in (self.server.get_subtitle_text, self.server.download_video):
+            for args in ({}, {'recent_id': ''}, {'tab_id': 1}, {'recent_id': 'x:1:1', 'media_id': 'abc'},
+                         {'recent_id': 'x:1:1', 'tab_id': 1, 'page_url': 'https://example.org'}):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    operation('123', **args)
+        with self.assertRaises(ValueError):
+            self.server.get_subtitle_text('123', recent_id='x:1:1', url='https://example.org')
+        with self.assertRaises(ValueError):
+            self.server.download_video('123', recent_id='x:1:1', variant_index=0)
+        self.request.assert_not_called()
 
     def test_get_jobs_defaults_are_identical(self):
         result = {'jobs': [{'id': 'old-job', 'status': 'complete', 'path': '/old/default/video.mp4'}]}

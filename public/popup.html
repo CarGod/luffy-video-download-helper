@@ -5,6 +5,11 @@
 <main>
 
 <nav aria-label="内容分类"><button class="tab active" id="media-tab" aria-selected="true">发现视频 <span id="media-count">0</span></button><button class="tab" id="jobs-tab" aria-selected="false">下载任务 <span id="job-count">0</span></button><button class="tab" id="mcp-tab" aria-selected="false">MCP 服务 <span id="mcp-indicator" class="mcp-indicator" data-state="off" role="status" aria-label="MCP 状态检查中" title="检查中"></span></button></nav>
+<section id="release" class="platform" aria-label="版本更新" hidden>
+  <div class="mcp-heading"><strong id="release-title"></strong><a id="release-link" target="_blank" rel="noopener noreferrer">前往 GitHub ↗</a></div>
+  <p id="release-notes"></p>
+  <p>等下载完成后，双击原安装包内的 Update-Luffy-Helper.command。完成后在扩展管理页点「重新加载」，再重连 MCP。没有更新脚本时，请从 GitHub 下载新版安装包。</p>
+</section>
 <div id="notice" role="status" aria-live="polite" hidden></div>
 <section id="media-panel" aria-label="发现的视频"><div id="media-list"></div></section>
 <section id="jobs-panel" aria-label="下载任务" hidden><div class="section-tools"><span>关闭弹窗，下载仍会继续</span><button id="clear" class="text-button">清理已结束任务</button></div><div id="job-list"></div></section>
@@ -13,6 +18,14 @@
   <p class="mcp-description">让本地 Agent 发现当前页的视频，并选择下载视频、音频或字幕。</p>
   <div class="mcp-actions"><button id="mcp-retry" class="text-button" hidden>重新连接</button></div>
   <p id="mcp-error" class="error-text" role="alert" hidden></p>
+  <section class="mcp-install" aria-label="本地播放记录">
+    <div class="mcp-config-heading">
+      <label><input type="checkbox" role="switch" id="history-toggle" disabled> 记录播放历史</label>
+      <button id="history-clear" class="text-button" disabled>清空记录</button>
+    </div>
+    <p>本机保留最近 20 条，开启 MCP 后 Agent 可读取。默认跟随 MCP，手动设置后单独生效。关闭不会清空已有记录。</p>
+    <span class="mcp-status" id="history-status" role="status"></span>
+  </section>
   <section class="mcp-install" aria-label="安装到 Agent">
     <h2>安装到 Agent</h2>
     <p>先开启服务，再复制安装说明，发给你要使用的本地 Agent。说明包含本机启动路径和配置，Agent 可以据此完成接入。</p>
@@ -29,5 +42,5 @@
 </section>
 <details class="help"><summary>没有发现视频？</summary><p>先在网页里播放视频，再点击「重新扫描」。分段视频需要从网络请求中发现，必要时刷新原网页并重新播放。</p><p>下载 B 站视频、提取音频或保存字幕需要本机助手。优先选择「当前视频」卡片，媒体直链可能不含字幕。需要登录时，展开下载设置或「本机助手」选择浏览器。</p><p>支持 MP4 / WebM 等直链与 HLS 点播（含普通 AES-128 加密）。纯扩展不支持 DRM、直播和 DASH；DASH 与大文件可交给本机助手。视频下载不设文件大小上限；浏览器内合并受可用内存和处理能力影响。</p></details>
 </main>
-<footer><span><span class="dot"></span> 本地处理 · 无账号 · 无会员</span><span id="app-version"></span></footer>
+<footer><span><span class="dot"></span> 本地处理 · 无账号 · 无会员</span><span id="update-status" role="status"></span><span id="app-version"></span><button id="check-updates" class="text-button">检查更新</button></footer>
 <script type="module" src="ui.js"></script></body></html>

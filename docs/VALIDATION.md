@@ -12,6 +12,25 @@ npm run build
 
 The JavaScript suite covers media classification, filenames, HLS parsing and AES, media grouping, MCP page matching and operation selection. Python checks cover native command construction, format conversion and the Unix socket bridge.
 
+## Recent playback, captions and updates (0.6.0)
+
+- The bundled content script runs against simulated playback and visibility
+  events. Tests cover main players, ads, hidden intervals, thresholds, part
+  changes, X asset and timeline matching, history toggles and stale reports.
+- The background test uses simulated extension and host APIs with no source
+  tab. It checks X asset identity, old-host rejection, listing, downloading,
+  text extraction, clearing and rejection of expired IDs.
+- Native tests use local fixtures and the helper environment. They check
+  exact X clip selection, temporary subtitle cleanup, plain text limits,
+  MCP schemas and client requests. The output-directory integration harness
+  also exercises the real SDK over stdio and an isolated Unix socket.
+- Update tests cover numeric version comparison, anonymous requests, caching,
+  rejected archives, preservation of configuration and rollback on swap failure.
+  Test packages are installed in temporary directories.
+
+Site tests below describe earlier releases. The offline tests do not establish
+current availability of live captions or playback on individual websites.
+
 ## YouTube and X checks (0.5.1)
 
 Anonymous native jobs used the helper environment with yt-dlp 2026.08.19.

@@ -138,3 +138,37 @@ test('Bilibili captions use the selected part page and refuse a stale part',asyn
  await assert.rejects(handler(request),/页面已切换/);
  assert.equal(calls.filter(c=>c.type==='nativeStart').length,1);
 });
+
+test('MCP offline paths require no tab and whitelist RPC fields',async()=>{
+ const calls=[];
+ const handler=createMcpHandler({chrome:{},rpc:async m=>{calls.push(m);return 'job';}});
+ const recentId='x:123:ext_tw_video/987';
+ await handler({action:'recent',type:'cancel',site:'x',limit:1});
+ assert.deepEqual(calls.pop(),{type:'recent',site:'x',limit:1,since:undefined,until:undefined});
+ await handler({action:'clearRecent',before:100,all:false,type:'start'});
+ assert.deepEqual(calls.pop(),{type:'clearRecent',site:undefined,before:100,all:false});
+ const result=await handler({action:'downloadRecent',recentId,mode:'audio',xAsset:'other'});
+ assert.equal(result.jobId,'job');
+ assert.deepEqual(calls.pop(),{type:'nativeStart',recentId,mode:'audio',quality:'best',format:'mp4',cookies:'none'});
+ await handler({action:'subtitleText',recentId});
+ assert.deepEqual(calls.pop(),{type:'subtitleText',recentId,cookies:'none'});
+ const url='https://x.com/name/status/1';
+ await handler({action:'subtitleText',url,cookies:'edge'});
+ assert.deepEqual(calls.pop(),{type:'subtitleText',url,cookies:'edge'});
+ for(const extra of [{url},{tabId:8},{mediaId:'one'},{variantIndex:0},{recentId:''}])
+   await assert.rejects(handler({action:'downloadRecent',recentId,...extra}));
+ await assert.rejects(handler({action:'subtitleText',recentId,url}));
+ await assert.rejects(handler({action:'downloadRecent'}));
+ assert.equal(calls.length,0);
+});
+
+test('tab subtitle text retains checks on page identity and media selection',async()=>{
+ const {handler,tab,calls}=fixture([{id:'one',url:'https://video.twimg.com/ext_tw_video/77/pl/v.m3u8',type:'hls'}]);
+ tab.url='https://x.com/u/status/1';
+ const m={action:'subtitleText',tabId:7,pageUrl:tab.url};
+ await assert.rejects(handler(m),/media_id/);
+ await handler({...m,mediaId:'one'});
+ assert.deepEqual(calls.at(-1),{type:'subtitleText',tabId:7,url:'https://video.twimg.com/ext_tw_video/77/pl/v.m3u8',cookies:'none'});
+ tab.url='https://x.com/home';
+ await assert.rejects(handler({...m,mediaId:'one'}),/页面已切换/);
+});

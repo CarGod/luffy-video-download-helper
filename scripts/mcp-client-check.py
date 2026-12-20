@@ -9,7 +9,8 @@ async def main():
         async with ClientSession(read, write) as session:
             await session.initialize()
             names = {t.name for t in (await session.list_tools()).tools}
-            assert names == {'list_connections','list_videos','download_video','inspect_video','get_jobs','cancel_download'}
+            assert names == {'list_connections','list_videos','download_video','inspect_video','get_jobs','cancel_download',
+                             'list_recent_videos','clear_recent_videos','get_subtitle_text'}
             async def call(name, args):
                 result = await session.call_tool(name, args)
                 if result.isError:

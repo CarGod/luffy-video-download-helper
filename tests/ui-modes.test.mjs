@@ -24,6 +24,7 @@ class Element {
 
 async function popup(url,media,jobs=[]){
   const nodes=new Map(), calls=[];
+  const history={enabled:true,count:2};
   const get=selector=>{
     if(!nodes.has(selector))nodes.set(selector,new Element());
     return nodes.get(selector);
@@ -36,6 +37,11 @@ async function popup(url,media,jobs=[]){
       getManifest:()=>({version:'test'}),
       sendMessage:async m=>{
         calls.push(m);
+        if(m.type==='historySetEnabled')history.enabled=m.enabled;
+        if(m.type==='clearRecent')history.count=0;
+        if(m.type.startsWith('history'))return {ok:true,value:{...history}};
+        if(m.type==='checkUpdates')return {ok:true,value:{available:true,version:'1.2.3',
+          url:'https://github.com/CarGod/luffy-video-download-helper/releases/tag/v1.2.3',notes:'<b>news</b>'}};
         return {ok:true,value:({state:{media,jobs},mcpStatus:{},nativePreview:{qualities:[720]},
           inspect:{kind:'master',variants:[{height:720,index:0,bandwidth:1000000}]}})[m.type]};
       }
@@ -59,7 +65,7 @@ async function popup(url,media,jobs=[]){
     get('#media-tab').onclick();
     return requests[0];
   };
-  return {cards:get('#media-list').children,choose,submit,outputs:get('#job-list').all()};
+  return {get,calls,cards:get('#media-list').children,choose,submit,outputs:get('#job-list').all()};
 }
 
 test('YouTube popup routes all four modes and shows partial results without video actions on audio', async () => {
@@ -123,4 +129,29 @@ test('X post, HLS and MP4 cards offer independent four-mode choices and keep exi
     }
   }
   assert.equal(radioNames.size,3);
+});
+
+test('history and release controls work without the native helper',async()=>{
+  const {get,calls}=await popup('https://example.org/settings',[]);
+  assert.equal(get('#release').hidden,false);
+  assert.equal(get('#release-notes').textContent,'<b>news</b>');
+  assert.match(get('#release-link').href,/\/tag\/v1\.2\.3$/);
+  get('#release').scrollIntoView=()=>{};
+  await get('#check-updates').onclick();
+  assert.deepEqual(calls.filter(m=>m.type==='checkUpdates').map(m=>m.force),[false,true]);
+  get('#mcp-tab').onclick();
+  await setImmediate();
+  const toggle=get('#history-toggle');
+  assert.equal(toggle.checked,true);
+  toggle.checked=false;
+  await toggle.onchange();
+  assert.equal(calls.at(-1).type,'historySetEnabled');
+  assert.equal(calls.at(-1).enabled,false);
+  window.confirm=()=>false;
+  await get('#history-clear').onclick();
+  assert.equal(calls.some(m=>m.type==='clearRecent'),false);
+  window.confirm=()=>true;
+  await get('#history-clear').onclick();
+  assert.equal(calls.find(m=>m.type==='clearRecent').all,true);
+  assert.match(get('#history-status').textContent,/0 条/);
 });

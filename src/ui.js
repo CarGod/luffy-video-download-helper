@@ -28,6 +28,7 @@ function showTab(selected){
   $(`#${tab}-tab`).setAttribute('aria-selected',String(active));
  }
  $('.help').hidden=name!=='media';
+ if(name==='mcp')void historyAction();
 }
 $('#media-tab').onclick=()=>showTab('media');$('#jobs-tab').onclick=()=>showTab('jobs');$('#mcp-tab').onclick=()=>showTab('mcp');
 $('#expand').onclick=()=>chrome.tabs.create({url:'https://luffyliu.com/luffy-video-download-helper/'});
@@ -237,11 +238,12 @@ async function setMcp(enabled){
  try{renderMcp(await rpc('mcpSetEnabled',{enabled}));}
  catch(e){renderMcp({...mcpState,running:false,error:e.message});}
  finally{mcpBusy=false;$('#mcp-toggle').disabled=false;}
+ void historyAction();
 }
 $('#mcp-toggle').onclick=()=>setMcp(!mcpState?.enabled);
 $('#mcp-retry').onclick=()=>mcpState?.enabled?setMcp(true):refreshMcp();
 function mcpInstallInstructions(){
- return `请帮我在当前本地 Agent 客户端中安装 Luffy 视频下载 MCP 服务。它可以读取浏览器当前页面的视频，下载完整视频、音频、字幕或音频和字幕，查询进度和取消任务。
+ return `请帮我在当前本地 Agent 客户端中安装 Luffy 视频下载 MCP 服务。它可以读取浏览器当前页面的视频和本地已记录的播放历史、提取字幕文本，下载完整视频、音频、字幕或音频和字幕，查询进度和取消任务。
 
 接入方式：stdio。以下是这台电脑的实际配置，请按当前客户端支持的格式添加 luffy-video，并保留已有的其他 MCP 配置。
 
@@ -259,3 +261,51 @@ $('#mcp-copy').onclick=()=>{if(mcpState?.config)return copyMcp(mcpInstallInstruc
 $('#mcp-copy-json').onclick=()=>{if(mcpState?.config)return copyMcp(JSON.stringify(mcpState.config,null,2),'#mcp-copy-json','复制 JSON','#mcp-config-text');};
 $('#app-version').textContent='v'+chrome.runtime.getManifest().version;
 void refreshMcp();setInterval(refreshMcp,4000);
+
+const historyToggle=$('#history-toggle'), historyClear=$('#history-clear');
+let historyBusy=false;
+async function historyAction(type='historyStatus',data={}){
+ if(historyBusy)return;
+ historyBusy=true;
+ historyToggle.disabled=historyClear.disabled=true;
+ try{
+  if(type==='clearRecent'){
+   await rpc(type,data);
+   type='historyStatus';
+  }
+  const {enabled,count}=await rpc(type,data);
+  historyToggle.checked=enabled;
+  $('#history-status').textContent=`已保存 ${count} 条记录`;
+ }catch(e){
+  if(type==='historySetEnabled')historyToggle.checked=!data.enabled;
+  $('#history-status').textContent=e.message;
+ }finally{
+  historyBusy=historyToggle.disabled=historyClear.disabled=false;
+ }
+}
+historyToggle.onchange=()=>historyAction('historySetEnabled',{enabled:historyToggle.checked});
+historyClear.onclick=()=>{
+ if(window.confirm('清空这个浏览器配置中的全部播放记录？此操作无法撤销。'))
+  return historyAction('clearRecent',{all:true});
+};
+
+async function showUpdate(force){
+ const button=$('#check-updates'), status=$('#update-status');
+ button.disabled=true;
+ if(force)status.textContent='检查中…';
+ try{
+  const result=await rpc('checkUpdates',{force});
+  $('#release').hidden=!result.available;
+  if(result.available){
+   $('#release-title').textContent='发现新版 v'+result.version;
+   $('#release-notes').textContent=result.notes;
+   $('#release-link').href=result.url;
+   if(force)$('#release').scrollIntoView({block:'nearest'});
+  }
+  status.textContent=result.error||(result.available?'发现新版':force?'已是最新版':'');
+ }catch{
+  if(force)status.textContent='检查失败，请稍后重试';
+ }finally{button.disabled=false;}
+}
+$('#check-updates').onclick=()=>showUpdate(true);
+void showUpdate(false);

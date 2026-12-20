@@ -108,6 +108,15 @@ class SiteModeTests(unittest.TestCase):
         events = []
         job = {'cancelled': False}
         with patch.object(host, 'OUTPUT', out), patch.object(host, 'args_for', local_args), patch.object(host, 'send', events.append):
+            if mode == 'text':
+                host.handle({'type': 'subtitleText', 'requestId': 'text-test', 'url': stream or url,
+                             'xPost': url if stream else None, 'mode': 'video', 'path': '/ignored.srt'})
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]['requestId'], 'text-test')
+                self.assertNotIn('private-fixture-url', str(events))
+                self.assertEqual(list(out.iterdir()), [])
+                self.assertEqual(host.JOBS, {})
+                return events[0]
             host.download({'url': stream or url, 'xPost': url if stream else None, 'mode': mode, 'jobId': 'local'}, job)
         self.assertIsNotNone(job['process'].poll())
         self.assertNotIn('private-fixture-url', str(events))
@@ -145,6 +154,34 @@ class SiteModeTests(unittest.TestCase):
                         self.assertGreater(float(args[args.index('--sleep-subtitles') + 1]), 0)
                     else:
                         self.assertNotIn('--sleep-subtitles', args)
+
+    def test_plain_text_extraction_uses_only_temporary_outputs(self):
+        result = self.download(YOUTUBE, 'text', automatic={'en': vtt('Hello there')})
+        self.assertEqual(result['value'], {'text': 'Hello there', 'truncated': False})
+        stream = 'https://video.twimg.com/amplify_video/456/vid/640x360/v.mp4'
+        self.assertEqual(self.download(X, 'text', stream=stream)['value']['text'], 'Matched CC')
+        self.assertIn('没有可用字幕', self.download(X, 'text')['error'])
+        tracks = {'en': [{'ext': 'vtt', 'url': self.caption.as_uri()}]}
+        self.assertIn('限制', self.download(YOUTUBE, 'text', tracks, limited=True)['error'])
+
+    def test_resolved_x_asset_overrides_potentially_wrong_index(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.twitter import TwitterIE
+        from yt_dlp.utils import ExtractorError
+
+        args = host.args_for({'url': X + '/video/1', 'xAsset': 'ext_tw_video/2'})
+        entries = [{'id': str(i), 'formats': [{'url': f'https://video.twimg.com/ext_tw_video/{i}/clip.mp4'}]}
+                   for i in (1, 2)]
+
+        def inspect(downloader, urls):
+            return downloader.get_info_extractor('Twitter')._real_extract(urls[0])
+
+        with patch.object(YoutubeDL, 'download', inspect), patch.object(TwitterIE, '_real_extract', return_value={'entries': entries}) as resolve:
+            self.assertEqual(host.media_worker(args[3:]), entries[1])
+            resolve.assert_called_once_with(X)
+            resolve.return_value = entries[0]
+            with self.assertRaisesRegex(ExtractorError, 'LUFFY_X_ASSET_NOT_FOUND'):
+                host.media_worker(args[3:])
 
     def test_video_and_audio_from_split_and_muxed_sources(self):
         for url in (YOUTUBE, X):
@@ -215,6 +252,31 @@ class SiteModeTests(unittest.TestCase):
 
 
 class CaptionSelectionTests(unittest.TestCase):
+    def test_recent_asset_only_on_x_posts(self):
+        for mode in host.MODES:
+            args = host.args_for({'url': X + '/video/2?s=20', 'xAsset': 'amplify_video/9', 'mode': mode})
+            self.assertEqual(args[3:5], ['--x-asset', 'amplify_video/9'])
+            self.assertEqual(args[-1], X + '/video/2')
+        for url, asset in ((X, '--option'), (X, 'ext_tw_video/2?private'), (YOUTUBE, 'ext_tw_video/2')):
+            with self.assertRaises(ValueError):
+                host.args_for({'url': url, 'xAsset': asset})
+
+    def test_plain_text_is_bounded_and_ignores_headers_tags_and_rolling_repeats(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'test.vtt'
+            cue = '\n\n00:00.000 --> 00:01.000 align:start\n'
+            path.write_text('WEBVTT' + cue + '<b>Hello &amp; hi</b>\n字幕' + cue + '字幕\n下一行')
+            self.assertEqual(host.plain_captions(path), {'text': 'Hello & hi\n字幕\n下一行', 'truncated': False})
+            path.write_text('WEBVTT' + cue + '😀' * (host.TEXT_LIMIT + 1))
+            result = host.plain_captions(path)
+            self.assertTrue(result['truncated'])
+            self.assertEqual(len(result['text']), host.TEXT_LIMIT)
+            self.assertLess(len(json.dumps(result)), 1024 * 1024)
+            path.unlink()
+            path.symlink_to(Path(work) / 'outside.txt')
+            path.write_text('WEBVTT' + cue + 'private')
+            self.assertIsNone(host.caption_file(Path(work), text_only=True))
+
     def test_x_scoped_metadata(self):
         stream = 'https://video.twimg.com/ext_tw_video/123/pl/a.m3u8'
         msg = {'url': stream, 'mode': 'subtitles'}

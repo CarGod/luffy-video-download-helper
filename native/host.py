@@ -98,14 +98,18 @@ def x_variant_subtitles(variant):
     return {language: [{'url': url, 'ext': ext}]}
 
 
-def x_post_captions(post, asset):
+def x_post_entry(post, asset):
     # Inspect only the actual video entries. Never follow an unrelated URL
     # from the tweet text or attach a different clip's subtitles.
     for entry in post.get('entries') or [post]:
         for fmt in entry.get('formats') or []:
             if asset and any(x_asset(fmt.get(key) or '') == asset for key in ('url', 'manifest_url')):
-                return entry.get('subtitles') or {}
-    return {}
+                return entry
+    return None
+
+
+def x_post_captions(post, asset):
+    return (x_post_entry(post, asset) or {}).get('subtitles') or {}
 
 
 def media_worker(argv):
@@ -115,8 +119,12 @@ def media_worker(argv):
     from yt_dlp.utils import DownloadError, ExtractorError
 
     post = None
+    requested_asset = None
     if argv[:1] == ['--x-post']:
         post = x_post_url(argv[1])
+        argv = argv[2:]
+    elif argv[:1] == ['--x-asset']:
+        requested_asset = argv[1]
         argv = argv[2:]
 
     class MediaDownloader(YoutubeDL):
@@ -155,6 +163,17 @@ def media_worker(argv):
             from yt_dlp.extractor.twitter import TwitterIE as TwitterExtractor
 
             class TwitterIE(TwitterExtractor):
+                def _real_extract(self, url):
+                    if not requested_asset:
+                        return super()._real_extract(url)
+                    # An index can count photos or point into a quoted post.
+                    # Resolve fresh formats once and accept only the watched clip.
+                    metadata = super()._real_extract(re.sub(r'/video/\d+/?$', '', url))
+                    entry = x_post_entry(metadata, requested_asset)
+                    if not entry:
+                        raise ExtractorError('LUFFY_X_ASSET_NOT_FOUND', expected=True)
+                    return entry
+
                 def _extract_variant_formats(self, variant, video_id):
                     tracks = x_variant_subtitles(variant)
                     if tracks is not None:
@@ -224,8 +243,14 @@ def args_for(message, output=OUTPUT):
         raise ValueError('无效的浏览器登录来源')
     limit = '' if quality == 'best' else '[height<=%s]' % quality
     captions = mode in ('subtitles', 'audio_subtitles')
-    worker = [str(ROOT / 'host.py'), '--media'] if captions or bilibili_page(url) else ['-m', 'yt_dlp']
-    if captions and x_asset(url):
+    asset = message.get('xAsset')
+    worker = [str(ROOT / 'host.py'), '--media'] if captions or bilibili_page(url) or asset is not None else ['-m', 'yt_dlp']
+    if asset is not None:
+        url = x_post_url(url)
+        if not url or not isinstance(asset, str) or not re.fullmatch(r'(?:ext_tw_video|amplify_video|tweet_video)/\d{1,32}', asset, re.ASCII):
+            raise ValueError('无效的 X 视频来源')
+        worker.extend(['--x-asset', asset])
+    elif captions and x_asset(url):
         post = x_post_url(message.get('xPost'))
         if post:
             worker.extend(['--x-post', post])
@@ -374,6 +399,8 @@ def site_restriction(raw):
 def download_error(raw, fallback):
     # Login challenges often include generic instructions mentioning cookies.
     # Do not report a cookie read failure for an anonymous request.
+    if 'LUFFY_X_ASSET_NOT_FOUND' in raw:
+        return '原帖中未能匹配观看过的 X 视频，请重新打开并播放该视频'
     restriction = site_restriction(raw)
     if restriction:
         return RESTRICTIONS[restriction]
@@ -411,7 +438,7 @@ CUE_TIMING = re.compile(
     r'(?:(\d+):)?([0-5]\d):([0-5]\d)[.,](\d{3})(?:\s+.*)?$')
 
 
-def has_caption_text(path):
+def caption_lines(path):
     # Require a positive interval followed by visible text in the same cue.
     # WEBVTT headers, empty timestamps and HTML error pages are not captions.
     active = False
@@ -424,22 +451,52 @@ def has_caption_text(path):
                 active = parts[:4] < parts[4:]
             elif not line:
                 active = False
-            elif active and html.unescape(re.sub(r'<[^>]*>', '', line)).strip(' \t\xa0\u200b\ufeff'):
-                return True
-    return False
+            elif active:
+                text = html.unescape(re.sub(r'<[^<>]*>', '', line)).strip(' \t\xa0\u200b\ufeff')
+                if text:
+                    yield text
 
 
-def caption_file(work):
+def has_caption_text(path):
+    return next(caption_lines(path), None) is not None
+
+
+TEXT_LIMIT = 32000  # Even escaped non-BMP text stays below the bridge's 1 MiB limit.
+
+
+def plain_captions(path):
+    lines = []
+    length = 0
+    for line in caption_lines(path):
+        # YouTube rolling captions repeat the previous line in the next cue.
+        if lines and lines[-1] == line:
+            continue
+        length += len(line) + bool(lines)
+        lines.append(line[:TEXT_LIMIT])
+        if length > TEXT_LIMIT:
+            break
+    return {'text': '\n'.join(lines)[:TEXT_LIMIT], 'truncated': length > TEXT_LIMIT}
+
+
+def caption_file(work, *, text_only=False):
     # --skip-download may omit after_move. Only inspect this job's finished files.
     for extension in ('srt', 'vtt'):
         for path in work.glob('*.' + extension):
-            if not path.is_symlink() and path.is_file() and has_caption_text(path):
+            if path.is_symlink() or not path.is_file():
+                continue
+            if text_only and path.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError('字幕文件过大，请改用字幕下载')
+            if has_caption_text(path):
                 return path
     return None
 
 
-def download(message, job):
+def download(message, job, *, text_only=False):
     ident = message['jobId']
+    def update(patch):
+        if not text_only:
+            send({'event': 'job', 'id': ident, 'patch': patch})
+
     last_error = ''
     saved = []
     captions_available = False
@@ -447,15 +504,16 @@ def download(message, job):
     work=None
     try:
         fmt=output_format(message)
-        OUTPUT.mkdir(parents=True, exist_ok=True)
-        work=Path(tempfile.mkdtemp(prefix='.luffy-',dir=OUTPUT))
+        if not text_only:
+            OUTPUT.mkdir(parents=True, exist_ok=True)
+        work=Path(tempfile.mkdtemp(prefix='.luffy-',dir=None if text_only else OUTPUT))
         args = args_for(message,work)
         mode = message.get('mode', 'video')
         detail = {'video': '本机助手下载中 · 音视频可能分轨下载', 'audio': '下载音频中',
                   'subtitles': '下载字幕中', 'audio_subtitles': '下载音频与字幕中'}[mode]
         if job['cancelled']:
             raise RuntimeError('已取消')
-        send({'event': 'job', 'id': ident, 'patch': {'status': 'preparing', 'detail': '解析网站视频'}})
+        update({'status': 'preparing', 'detail': '解析网站视频'})
         process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding='utf-8', errors='replace', start_new_session=True)
         job['process'] = process
@@ -467,15 +525,15 @@ def download(message, job):
                     p = json.loads(line.split(':', 1)[1])
                     size = p.get('downloaded_bytes') or 0
                     total = p.get('total_bytes') or p.get('total_bytes_estimate') or 0
-                    send({'event': 'job', 'id': ident, 'patch': {'status': 'downloading', 'bytes': size,
+                    update({'status': 'downloading', 'bytes': size,
                          'progress': min(98, round(size / total * 100)) if total else 0,
-                         'detail': detail}})
+                         'detail': detail})
                 except (ValueError, TypeError):
                     pass
             elif line.startswith('LUFFY_META:'):
                 title = json.loads(line.split(':', 1)[1])
                 if isinstance(title, str):
-                    send({'event':'job','id':ident,'patch':{'title':title[:300]}})
+                    update({'title':title[:300]})
             elif line.startswith('LUFFY_CAPTIONS:'):
                 signal = line.split(':', 1)[1].strip()
                 if signal in ('available', 'lookup_failed'):
@@ -489,7 +547,7 @@ def download(message, job):
             elif line.startswith('ERROR:'):
                 last_error = line.strip()[:1200]
             elif mode == 'video' and ('[Merger]' in line or '[Fixup' in line):
-                send({'event': 'job', 'id': ident, 'patch': {'status': 'merging', 'detail': 'FFmpeg 合并音视频'}})
+                update({'status': 'merging', 'detail': 'FFmpeg 合并音视频'})
         code = process.wait()
         process.stdout.close()
         if job['cancelled']:
@@ -512,8 +570,10 @@ def download(message, job):
                 check_tracks(source, audio_only=True)
                 outputs.append((source, source.name))
         if mode in ('subtitles', 'audio_subtitles'):
-            subtitle = caption_file(work)
+            subtitle = caption_file(work, text_only=text_only)
             if subtitle:
+                if text_only:
+                    return plain_captions(subtitle)
                 outputs.append((subtitle, subtitle.name))
             else:
                 reason = '未获得有效字幕，请稍后重试' if captions_available else NO_SUBTITLES
@@ -537,6 +597,10 @@ def download(message, job):
             'status':'complete', 'progress':100, 'path':str(files[0]), 'paths':list(map(str, files)),
             'filename':files[0].name, 'detail':detail, 'bytes':sum(f.stat().st_size for f in files)}})
     except Exception as e:
+        if text_only:
+            if job['cancelled']:
+                raise ValueError('提取字幕超时或已取消，请稍后重试') from None
+            raise
         send({'event':'job','id':ident,'patch':{'status':'cancelled' if job['cancelled'] else 'error','error':'' if job['cancelled'] else str(e)[:1200]}})
     finally:
         if work:shutil.rmtree(work,ignore_errors=True)
@@ -561,15 +625,34 @@ def convert_existing(message,job):
         with JOB_LOCK:JOBS.pop(ident,None)
 
 
+def subtitle_text(message):
+    # Reuse the download worker but never accept a path, expose progress,
+    # publish a file or outlive the 85 s browser / 90 s bridge deadlines.
+    ident = str(uuid.uuid4())
+    job = {'cancelled': False}
+    with JOB_LOCK:
+        if len(JOBS) >= 2:
+            raise ValueError('本机助手最多同时下载两个任务')
+        JOBS[ident] = job
+    timer = threading.Timer(75, terminate, args=(job,))
+    timer.start()
+    try:
+        return download({**message, 'jobId': ident, 'mode': 'subtitles'}, job, text_only=True)
+    finally:
+        timer.cancel()
+
+
 def handle(message):
     request_id = message.get('requestId')
     try:
         action = message.get('type')
         if action == 'status':
             import yt_dlp.version
-            result = {'version':yt_dlp.version.__version__, 'ffmpeg':bool(shutil.which('ffmpeg')), 'output':str(OUTPUT), 'modes':MODES}
+            result = {'version':yt_dlp.version.__version__, 'ffmpeg':bool(shutil.which('ffmpeg')), 'output':str(OUTPUT), 'modes':MODES, 'xAsset': True}
         elif action == 'preview':
             result=preview_metadata(message)
+        elif action == 'subtitleText':
+            result=subtitle_text(message)
         elif action in ('start','convert'):
             if action=='start':
                 args_for(message)
@@ -649,6 +732,8 @@ def main():
             if message.get('type')=='preview':
                 if not PREVIEW_LOCK.acquire(blocking=False):send({'requestId':message.get('requestId'),'ok':False,'error':'已有预览正在解析，请稍后重试'})
                 else:threading.Thread(target=preview_request,args=(message,),daemon=True).start()
+            elif message.get('type') == 'subtitleText':
+                threading.Thread(target=handle, args=(message,)).start()
             else:handle(message)
     finally:
         if bridge: bridge.close()

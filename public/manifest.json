@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Luffy Video Download Helper",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "发现网页视频，下载视频、音频和字幕。支持 B 站、YouTube、X 和 HLS 点播。",
   "minimum_chrome_version": "116",
   "permissions": [

@@ -120,3 +120,45 @@ export async function resolveNativeSource(message, deps) {
   });
   return xPost && new URL(url).hostname === 'video.twimg.com' ? {url, xPost} : {url};
 }
+
+// Match only the current player's own stream or thumbnail. Adjacent timeline
+// videos can be preloaded at the same time. Never return the URL itself.
+export function xPlaybackAsset(value) {
+  try {
+    const u = new URL(value);
+    if (u.protocol !== 'https:' || u.port || u.username || u.password) return null;
+    const match = u.hostname === 'video.twimg.com'
+      ? u.pathname.match(/^\/(ext_tw_video|amplify_video|tweet_video)\/(\d+)\//)
+      : u.hostname === 'pbs.twimg.com' && u.pathname.match(/^\/(ext_tw_video|amplify_video|tweet_video)_thumb\/(\d+)\//);
+    return match ? match[1] + '/' + match[2] : null;
+  } catch { return null; }
+}
+
+export function xPlaybackInfo(video, page, interacted=false) {
+  const article = video.closest('article');
+  if (article?.querySelector('[data-testid="placementTracking"], [data-testid="promotedIndicator"]') ||
+      video.closest('[data-testid="placementTracking"]')) return null;
+  const link = article?.querySelector('time')?.closest('a[href]')?.href;
+  const post = isXPost(link) ? link : null;
+  const current = isXPost(page) ? page : null;
+  const status = url => url?.match(/\/status\/(\d+)/)?.[1];
+  const onPost = current && (!article || status(post) === status(current));
+  if (!onPost && (!post || (!interacted && (video.muted || !video.volume)))) return null;
+
+  const player = video.closest('[data-testid="videoComponent"]') || video.closest('[data-testid="videoPlayer"]');
+  const image = player?.querySelector('img');
+  const asset = xPlaybackAsset(video.currentSrc) || xPlaybackAsset(video.poster) ||
+    xPlaybackAsset(image?.currentSrc || image?.src);
+  const videos = article ? [...article.querySelectorAll('video')] : [video];
+  const number = videos.indexOf(video) + 1;
+  if (!number) return null;
+  const requested = onPost && new URL(current).pathname.match(/\/video\/(\d+)/)?.[1];
+  if (requested && videos.length > 1 && Number(requested) !== number) return null;
+  // An attributed clip may be a repost. Only links inside the player qualify.
+  const source = player && [...player.querySelectorAll('a[href]')].map(a => a.href)
+    .find(url => isXPost(url) && /\/video\/\d+/.test(new URL(url).pathname));
+  const base = new URL(onPost ? current : post);
+  const path = base.pathname.replace(/(?:\/video\/\d+)?\/?$/, '');
+  const url = source || base.origin + path + '/video/' + (requested || number);
+  return {url, asset, title:article?.querySelector('[data-testid="tweetText"]')?.textContent};
+}
