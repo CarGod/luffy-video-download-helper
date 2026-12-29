@@ -16,7 +16,16 @@ export function classify(url, mime = '') {
 export function filename(title, extension = 'mp4') {
   let base = (title || 'Luffy video').normalize('NFC').replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_').replace(/\.(mp4|webm|mkv|mov|mp3|m4a|ogg|wav)$/i, '').replace(/[. ]+$/g, '').trim();
   if (!base || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base)) base = 'Luffy video';
-  return Array.from(base).slice(0, 85).join('') + '.' + extension.replace(/[^a-z0-9]/gi, '');
+  const encoder = new TextEncoder();
+  let trimmed = '', bytes = 0;
+  for (const ch of Array.from(base).slice(0, 85)) {
+    const size = encoder.encode(ch).length;
+    if (bytes + size > 180) break;
+    trimmed += ch;
+    bytes += size;
+  }
+  base = trimmed.replace(/[. ]+$/g, '').trim() || 'Luffy video';
+  return base + '.' + extension.replace(/[^a-z0-9]/gi, '');
 }
 export function fileExtension(url, mime = '') {
   const ext = new URL(url).pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();

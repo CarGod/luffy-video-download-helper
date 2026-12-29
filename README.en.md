@@ -31,6 +31,11 @@ No account, subscription, or remote activation. Media processing runs on your co
 
 Video downloads have no configured file-size cap. Browser HLS processes one job at a time, waiting for the current file to finish saving before starting the next. Practical capacity depends on available memory and the browser environment. The native helper handles up to two concurrent jobs. Login, regional restrictions, expiring signatures and anti-automation measures can affect availability; compatibility with every website is not guaranteed.
 
+## 0.6.1 changes
+
+- Fixed native helper downloads staying on the parsing state by explicitly passing `--progress` and postprocessor progress templates so download bytes, percentage and merge/extract phases update in real time.
+- Fixed non-ASCII titles (Chinese, Japanese, Korean) being sanitized to `_`: removed `yt-dlp`'s `--restrict-filenames` while keeping `--windows-filenames` for cross-platform path safety, and added UTF-8 byte-length truncation in extension `filename()` for long CJK titles.
+
 ## 0.6.0 changes
 
 Ask your Agent to **summarize the last video you watched**. Choose a connection with `list_connections`, call `list_recent_videos(connection, limit=1)`, then pass the returned `recent_id` to `get_subtitle_text` or `download_video`. The original tab can close. Keep the browser and MCP running. The helper resolves the page again, so access restrictions, removed content or missing captions can prevent extraction. Text is capped at 32,000 characters with a `truncated` flag. For a full file, download with `mode="subtitles"`.

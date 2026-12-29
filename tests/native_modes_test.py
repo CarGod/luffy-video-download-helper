@@ -23,6 +23,8 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(host.bilibili_page('https://bilibili.com/video/av12?p=3'), 'https://www.bilibili.com/video/av12/?p=3')
         self.assertIsNone(host.bilibili_page('https://fakebilibili.com/video/av12'))
         self.assertEqual(host.args_for({'url': URL, 'mode': 'video'}), host.args_for({'url': URL}))
+        self.assertNotIn('--restrict-filenames', args)
+        self.assertIn('--windows-filenames', args)
 
     def test_prefer_signed_site_mirrors_only_within_same_track(self):
         original = 'https://peer.example/track.m4s'
@@ -90,8 +92,8 @@ class OfflineDownloadTests(unittest.TestCase):
                         '-map', '0:v', '-c:v', 'libx264', str(cls.video),
                         '-map', '1:a', '-c:a', 'aac', str(cls.audio)], check=True)
 
-    def download(self, mode, captions=True):
-        out = self.root / (mode + str(captions))
+    def download(self, mode, captions=True, title='test', folder=None):
+        out = self.root / (folder or (mode + str(captions)))
         info = self.root / 'info.json'
         tracks = {'danmaku': [{'ext': 'xml', 'data': '<xml/>'}]}
         if captions is True:
@@ -101,7 +103,7 @@ class OfflineDownloadTests(unittest.TestCase):
             automatic['en-orig'] = [{'ext': 'vtt', 'data': 'WEBVTT\n\n00:00:00.000 --> 00:00:00.800\nAuto caption\n'}]
         info.write_text(json.dumps({
             'automatic_captions': automatic,
-            'title': 'test', 'id': 'BV1ZZmdzoEho', 'extractor': 'BiliBili', 'subtitles': tracks,
+            'title': title, 'id': 'BV1ZZmdzoEho', 'extractor': 'BiliBili', 'subtitles': tracks,
             'formats': [
                 {'format_id': 'audio', 'url': self.audio.as_uri(), 'ext': 'm4a', 'acodec': 'aac', 'vcodec': 'none'},
                 {'format_id': 'video', 'url': self.video.as_uri(), 'ext': 'mp4', 'vcodec': 'h264', 'acodec': 'none'}]
@@ -124,7 +126,53 @@ class OfflineDownloadTests(unittest.TestCase):
         with patch.object(host, 'OUTPUT', out), patch.object(host, 'args_for', offline_args), patch.object(host, 'send', events.append):
             host.download({'mode': mode, 'url': URL, 'jobId': 'test'}, {'cancelled': False})
         self.assertFalse(list(out.glob('.luffy-*')))
+        self.patches = [event['patch'] for event in events]
         return events[-1]['patch']
+
+    def test_progress_leaves_the_parsing_state(self):
+        # --print makes yt-dlp quiet. Without explicit progress output the popup
+        # shows "解析网站视频" for the whole download and looks stuck.
+        for mode, stages in [('video', ['preparing', 'downloading', 'merging']),
+                             ('audio', ['preparing', 'downloading', 'converting'])]:
+            with self.subTest(mode=mode):
+                result = self.download(mode)
+                self.assertEqual(result['status'], 'complete', result)
+                statuses = [p['status'] for p in self.patches if 'status' in p]
+                self.assertTrue(set(stages) <= set(statuses), statuses)
+                positions = [statuses.index(stage) for stage in stages]
+                self.assertEqual(positions, sorted(positions), statuses)
+                downloading = [p for p in self.patches if p.get('status') == 'downloading']
+                self.assertGreater(max(p['bytes'] for p in downloading), 0)
+                self.assertGreater(max(p['progress'] for p in downloading), 0)
+
+    def test_unicode_filenames_and_sanitization(self):
+        cases = [
+            ('zh', '知乎十周年全新品牌片发布：《有问题，就会有答案》',
+             '知乎十周年全新品牌片发布：《有问题，就会有答案》 [BV1ZZmdzoEho].mp4'),
+            ('cjk', '日本語タイトル・한국어 제목：《テスト？》：答え！',
+             '日本語タイトル・한국어 제목：《テスト？》：答え！ [BV1ZZmdzoEho].mp4'),
+            ('illegal', '标题/包含\\非法:字符*问号?引号"尖括号<>竖线|\n\t结束', None),
+            ('long', '超长中文标题测试' * 25, None),
+        ]
+        for key, title, expected_name in cases:
+            with self.subTest(case=key):
+                result = self.download('video', captions=False, title=title, folder='unicode-' + key)
+                self.assertEqual(result['status'], 'complete', result)
+                name = result['filename']
+                self.assertEqual(Path(result['path']).name, name)
+                self.assertEqual(Path(result['path']).resolve().parent, (self.root / ('unicode-' + key)).resolve())
+                if expected_name:
+                    self.assertEqual(name, expected_name)
+                elif key == 'illegal':
+                    self.assertIn('标题', name)
+                    self.assertIn('结束', name)
+                    for ch in '/\\:*?"<>|\n\r\t\x00':
+                        self.assertNotIn(ch, name)
+                    self.assertTrue(name.endswith(' [BV1ZZmdzoEho].mp4'), name)
+                else:
+                    self.assertTrue(name.startswith('超长中文标题测试'), name)
+                    self.assertTrue(name.endswith(' [BV1ZZmdzoEho].mp4'), name)
+                    self.assertLessEqual(len(name.encode('utf-8')), 200)
 
     def test_real_files(self):
         for mode, expected in [('video', ['.mp4']), ('audio', ['.m4a']), ('subtitles', ['.srt']),

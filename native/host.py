@@ -257,9 +257,13 @@ def args_for(message, output=OUTPUT):
     args = [sys.executable, *worker, '--ignore-config', '--no-playlist', '--no-colors', '--newline',
             '--no-warnings', '--socket-timeout', '30', '--retries', '3', '--fragment-retries', '3',
             '--js-runtimes', 'node:' + (shutil.which('node') or '/usr/local/bin/node'),
-            '--no-overwrites', '--restrict-filenames', '--windows-filenames',
+            '--no-overwrites', '--windows-filenames',
             '--paths', str(output), '--output', '%(title).120B [%(id)s].%(ext)s',
+            # --print implies --quiet, which hides every progress line unless
+            # --progress is explicit and leaves the popup stuck on "解析网站视频".
+            '--progress', '--progress-delta', '0.5',
             '--progress-template', 'download:LUFFY_PROGRESS:%(progress)j',
+            '--progress-template', 'postprocess:LUFFY_POST:%(progress.postprocessor)s:%(progress.status)s',
             '--print', 'before_dl:LUFFY_META:%(title)j',
             '--print', 'after_move:LUFFY_FILE:%(filepath)j', '--no-simulate',
             '--match-filter', '!is_live']
@@ -546,8 +550,14 @@ def download(message, job, *, text_only=False):
                     saved.append(path)
             elif line.startswith('ERROR:'):
                 last_error = line.strip()[:1200]
-            elif mode == 'video' and ('[Merger]' in line or '[Fixup' in line):
-                update({'status': 'merging', 'detail': 'FFmpeg 合并音视频'})
+            elif line.startswith('LUFFY_POST:'):
+                processor, _, state = line.strip().partition(':')[2].partition(':')
+                if state != 'started':
+                    continue
+                if mode == 'video' and (processor == 'Merger' or processor.startswith('Fixup')):
+                    update({'status': 'merging', 'detail': 'FFmpeg 合并音视频'})
+                elif processor == 'ExtractAudio':
+                    update({'status': 'converting', 'detail': '提取音频中'})
         code = process.wait()
         process.stdout.close()
         if job['cancelled']:

@@ -12,6 +12,20 @@ npm run build
 
 The JavaScript suite covers media classification, filenames, HLS parsing and AES, media grouping, MCP page matching and operation selection. Python checks cover native command construction, format conversion and the Unix socket bridge.
 
+## Bilibili progress and Unicode filenames (0.6.1)
+
+- Offline native tests verify `preparing -> downloading -> merging/converting`
+  transitions with non-zero bytes and progress, plus removal of
+  `--restrict-filenames` while keeping `--windows-filenames`.
+- Regression tests cover Chinese/Japanese/Korean titles with CJK punctuation,
+  illegal path and control characters, and UTF-8 byte-safe truncation in both
+  `native/host.py` and `src/media.js`.
+- Verified live on `https://www.bilibili.com/video/BV1FK411u73S/` (480p cap) in
+  a temporary directory: transitioned through `preparing`, `downloading` (8
+  updates, `0 -> 98%`), `merging`, `converting`, `complete`, saved as
+  `知乎十周年全新品牌片发布：《有问题，就会有答案》 [BV1FK411u73S].mp4`
+  (91 UTF-8 bytes, valid video and audio tracks via FFprobe), then cleaned up.
+
 ## Recent playback, captions and updates (0.6.0)
 
 - The bundled content script runs against simulated playback and visibility
